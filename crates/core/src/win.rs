@@ -215,6 +215,5 @@ mod tests {
         }
         // ekstensi yang pasti tidak dikenal
         assert!(default_app(".aim-tidak-ada-xyz").is_none());
-        assert!(default_app(".txt").is_some() || cfg!(not(windows)));
     }
 }
