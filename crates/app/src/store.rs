@@ -8,10 +8,12 @@ pub enum Mode {
     Split,
     #[default]
     Live,
+    /// WYSIWYG: klik tetap tampil jadi
+    Editor,
     Read,
 }
 impl Mode {
-    pub const ALL: [(Mode, &'static str); 4] = [(Mode::Source, "Source"), (Mode::Split, "Split"), (Mode::Live, "Live"), (Mode::Read, "Read")];
+    pub const ALL: [(Mode, &'static str); 5] = [(Mode::Editor, "Editor"), (Mode::Live, "Live"), (Mode::Split, "Split"), (Mode::Source, "Source"), (Mode::Read, "Read")];
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]

@@ -198,7 +198,7 @@ impl Editor {
         let (cell, rh) = ui.ctx().fonts_mut(|f| (f.glyph_width(&fid, '0'), (f.row_height(&fid) * 1.08).ceil()));
         self.row_h = rh;
         let gutter = if o.numbers { (b.lines.len().to_string().len().max(3) as f32 + 1.5) * cell } else { 6.0 };
-        const BAR: f32 = 12.0;
+        use crate::ui::BAR;
         let body = Rect::from_min_max(Pos2::new(rect.left() + gutter, rect.top()), Pos2::new(rect.right() - BAR, rect.bottom()));
         let wrap = if o.wrap { (((body.width() - 6.0) / cell) as usize).max(10) } else { 0 };
         b.set_wrap(wrap);
@@ -208,7 +208,8 @@ impl Editor {
             self.want_focus = false;
             ui.memory_mut(|m| m.request_focus(id));
         }
-        if resp.clicked() || resp.drag_started() {
+        let on_bar = ui.input(|i| i.pointer.interact_pos()).map(|q| q.x > rect.right() - BAR).unwrap_or(false);
+        if (resp.clicked() || resp.drag_started()) && !on_bar {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let focus = ui.memory(|m| m.has_focus(id));
@@ -452,29 +453,15 @@ impl Editor {
 
         // ---- bilah gulir
         let track = Rect::from_min_max(Pos2::new(rect.right() - BAR, rect.top()), rect.max);
-        painter.rect_filled(track, 0.0, p.chrome);
-        if content_h > view_h {
-            let hgt = (view_h / content_h * track.height()).max(24.0);
-            let span = track.height() - hgt;
-            let top = track.top() + self.scroll.y / (content_h - view_h) * span;
-            let thumb = Rect::from_min_size(Pos2::new(track.left() + 2.0, top), vec2(BAR - 4.0, hgt));
-            if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) && over_bar {
-                let q = ptr.unwrap();
-                self.bar_drag = Some(if thumb.y_range().contains(q.y) { q.y - top } else { hgt / 2.0 });
-            }
-            if let (Some(g), Some(q)) = (self.bar_drag, ptr) {
-                self.scroll.y = ((q.y - g - track.top()) / span.max(1.0)).clamp(0.0, 1.0) * (content_h - view_h);
-                ui.ctx().request_repaint();
-            }
-            let act = self.bar_drag.is_some() || over_bar && resp.hovered();
-            painter.rect_filled(thumb, 3.0, if act { p.muted } else { p.border.gamma_multiply(1.0) });
-        }
-        if !ui.input(|i| i.pointer.primary_down()) {
-            self.bar_drag = None;
+        let mut y = self.scroll.y;
+        self.bar_drag = None;
+        if crate::ui::vscroll(ui, track, id.with("vs"), p, &mut y, content_h, view_h, rh) {
+            self.scroll.y = y;
+            ui.ctx().request_repaint();
         }
         // tanda hasil cari pada lintasan
         for h in self.hits.iter().step_by((self.hits.len() / 400).max(1)) {
-            let y = track.top() + h.0.line as f32 / b.lines.len().max(1) as f32 * track.height();
+            let y = track.top() + BAR + h.0.line as f32 / b.lines.len().max(1) as f32 * (track.height() - 2.0 * BAR);
             painter.rect_filled(Rect::from_min_size(Pos2::new(track.left(), y), vec2(4.0, 2.0)), 0.0, p.warning);
         }
         if content_w > body.width() {

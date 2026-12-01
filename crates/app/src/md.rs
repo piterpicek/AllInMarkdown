@@ -15,8 +15,10 @@ pub const KBD: u8 = 128;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inl {
     Text { s: String, st: u8, link: Option<usize> },
-    Img { url: String, alt: String, w: Option<f32>, h: Option<f32>, link: Option<usize> },
+    Img { url: String, alt: String, w: Option<f32>, h: Option<f32>, link: Option<usize>, raw: String },
     Br,
+    /// potongan yang disimpan apa adanya di sumber (emoji :kode:, rumus, catatan kaki, HTML)
+    Atom { show: String, raw: String, st: u8, link: Option<usize> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,9 +39,25 @@ pub enum Alert {
 
 #[derive(Clone, Debug)]
 pub struct Item {
+    pub src: Range<usize>,
     /// (tercentang, offset byte '[')
     pub task: Option<(bool, usize)>,
     pub blocks: Vec<Block>,
+}
+
+impl Item {
+    /// Butir tanpa teks sendiri: posisi sisip setelah penandanya.
+    pub fn bare(&self, text: &str) -> Option<usize> {
+        let own = match self.blocks.first() {
+            None => true,
+            Some(b) => matches!(b.kind, Kind::List { .. }) && text.get(self.src.start..b.src.start).map(|s| s.contains('\n')).unwrap_or(false),
+        };
+        if !own || self.src.end <= self.src.start {
+            return None;
+        }
+        let line = text.get(self.src.start..)?.lines().next().unwrap_or("");
+        Some(self.src.start + crate::ops::marker(line).max(1).min(line.len()))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -49,7 +67,7 @@ pub enum Kind {
     Code(String, String),
     Quote(Option<Alert>, Vec<Block>),
     List { start: Option<u64>, tight: bool, items: Vec<Item> },
-    Table { al: Vec<Al>, head: Vec<Vec<Inl>>, rows: Vec<Vec<Vec<Inl>>> },
+    Table { al: Vec<Al>, head: Vec<Vec<Inl>>, rows: Vec<Vec<Vec<Inl>>>, at: Vec<Vec<Range<usize>>> },
     Rule,
     Details(Vec<Inl>, Vec<Block>, bool),
     Foot(String, Vec<Block>),
@@ -61,19 +79,23 @@ pub enum Kind {
 pub struct Block {
     pub kind: Kind,
     pub src: Range<usize>,
+    /// rentang sumber isi sebaris yang boleh disunting langsung
+    pub inner: Option<Range<usize>>,
 }
 
 #[derive(Default, Debug)]
 pub struct Tree {
     pub blocks: Vec<Block>,
     pub links: Vec<String>,
+    /// (judul, tautan otomatis) sejajar dengan links
+    pub meta: Vec<(String, bool)>,
 }
 
 enum Frame {
     Root(Vec<Block>),
     Quote(Option<Alert>, Vec<Block>, usize),
     List { start: Option<u64>, items: Vec<Item>, at: usize, tight: bool },
-    Item { task: Option<(bool, usize)>, blocks: Vec<Block> },
+    Item { task: Option<(bool, usize)>, blocks: Vec<Block>, at: usize },
     Details { sum: Vec<Inl>, blocks: Vec<Block>, at: usize, open: bool },
     Foot(String, Vec<Block>, usize),
 }
@@ -82,6 +104,10 @@ struct B<'a> {
     text: &'a str,
     stack: Vec<Frame>,
     links: Vec<String>,
+    meta: Vec<(String, bool)>,
+    /// rentang sumber isi sebaris yang sedang dikumpulkan
+    ir: Option<Range<usize>>,
+    complex: bool,
     inl: Vec<Inl>,
     st: Vec<u8>,
     html_st: Vec<(String, u8)>,
@@ -97,14 +123,17 @@ impl B<'_> {
             Frame::Root(b) | Frame::Quote(_, b, _) | Frame::Item { blocks: b, .. } | Frame::Details { blocks: b, .. } | Frame::Foot(_, b, _) => b,
             Frame::List { items, .. } => {
                 if items.is_empty() {
-                    items.push(Item { task: None, blocks: vec![] });
+                    items.push(Item { src: 0..0, task: None, blocks: vec![] });
                 }
                 &mut items.last_mut().unwrap().blocks
             }
         }
     }
     fn push(&mut self, kind: Kind, src: Range<usize>) {
-        self.blocks().push(Block { kind, src });
+        self.blocks().push(Block { kind, src, inner: None });
+    }
+    fn push_in(&mut self, kind: Kind, src: Range<usize>, inner: Option<Range<usize>>) {
+        self.blocks().push(Block { kind, src, inner });
     }
     fn style(&self) -> u8 {
         self.st.iter().fold(0, |a, b| a | b) | self.html_st.iter().fold(0, |a, b| a | b.1)
@@ -127,7 +156,11 @@ impl B<'_> {
         self.inl.push(Inl::Text { s: s.into(), st, link });
     }
     fn add_link(&mut self, u: &str) -> usize {
+        self.add_link_meta(u, "", false)
+    }
+    fn add_link_meta(&mut self, u: &str, title: &str, auto: bool) -> usize {
         self.links.push(u.to_string());
+        self.meta.push((title.to_string(), auto));
         self.links.len() - 1
     }
     /// Butir rapat: teks langsung tanpa paragraf.
@@ -135,44 +168,82 @@ impl B<'_> {
         if let Some(at) = self.implicit.take() {
             let v = std::mem::take(&mut self.inl);
             if v.iter().any(|i| !matches!(i, Inl::Text { s, .. } if s.trim().is_empty())) {
-                self.push(Kind::Para(trim(v), Al::Left), at..end);
+                let inner = self.take_inner();
+                self.push_in(Kind::Para(trim(v), Al::Left), at..end, inner);
             }
         }
+    }
+    fn atom(&mut self, show: &str, raw: &str, extra: u8) {
+        let st = self.style() | extra;
+        let link = self.cur_link();
+        self.inl.push(Inl::Atom { show: show.into(), raw: raw.into(), st, link });
+    }
+    /// Rentang isi, atau None bila isinya terlalu rumit untuk ditulis ulang.
+    fn take_inner(&mut self) -> Option<Range<usize>> {
+        let mut r = self.ir.take();
+        // rentang teks ter-escape dimulai setelah garis miringnya
+        if let Some(x) = &mut r {
+            let n = self.text[..x.start].bytes().rev().take_while(|b| *b == b'\\').count();
+            if n % 2 == 1 {
+                x.start -= 1;
+            }
+        }
+        if std::mem::take(&mut self.complex) { None } else { r }
+    }
+    /// Teks dengan emoji :kode: menjadi atom.
+    fn emoji_text(&mut self, t: &str) {
+        let mut rest = t;
+        while let Some((i, e, s)) = find_emoji(rest) {
+            let (a, code) = (rest[..i].to_string(), rest[i..e].to_string());
+            self.text(&a, 0);
+            self.atom(s, &code, 0);
+            rest = &rest[e..];
+        }
+        let r = rest.to_string();
+        self.text(&r, 0);
     }
     fn plain(&mut self, t: &str) {
         // emoji :kode: dan tautan polos
         if self.cur_link().is_some() || self.style() & CODE != 0 {
-            let e = emoji(t);
-            self.text(&e, 0);
+            if self.style() & CODE != 0 {
+                self.text(t, 0);
+            } else {
+                self.emoji_text(t);
+            }
             return;
         }
-        let t = emoji(t);
-        let mut rest = t.as_str();
+        let mut rest = t;
         while let Some(i) = find_url(rest) {
             let e = i + url_len(&rest[i..]);
             let (a, u) = (&rest[..i], &rest[i..e]);
             let a = a.to_string();
             let u = u.to_string();
-            self.text(&a, 0);
+            self.emoji_text(&a);
             let full = if u.starts_with("www.") { format!("https://{u}") } else { u.clone() };
-            let l = self.add_link(&full);
+            let l = self.add_link_meta(&full, "", true);
             self.link.push(Some(l));
             self.text(&u, 0);
             self.link.pop();
             rest = &rest[e..];
         }
         let r = rest.to_string();
-        self.text(&r, 0);
+        self.emoji_text(&r);
     }
 
     fn html_tag(&mut self, tag: &str) {
         let inner = tag.trim_start_matches('<').trim_end_matches('>').trim_end_matches('/').trim();
         if inner.starts_with("!--") {
+            self.complex = true;
             return;
         }
         let close = inner.starts_with('/');
         let body = inner.trim_start_matches('/');
         let name: String = body.chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+        // tag beratribut atau tak dikenal tidak boleh ditulis ulang
+        let simple = ["b", "strong", "i", "em", "s", "del", "code", "kbd", "u", "ins", "sub", "sup", "br"];
+        if !(simple.contains(&name.as_str()) && body.trim_end_matches('/').trim().len() == name.len()) {
+            self.complex = true;
+        }
         let st = match name.as_str() {
             "b" | "strong" | "summary" => BOLD,
             "i" | "em" | "cite" | "var" => ITALIC,
@@ -208,7 +279,7 @@ impl B<'_> {
                 if let Some(u) = attr(body, "src") {
                     let dim = |k| attr(body, k).and_then(|v| v.trim_end_matches("px").parse::<f32>().ok());
                     let link = self.cur_link();
-                    self.inl.push(Inl::Img { url: u, alt: attr(body, "alt").unwrap_or_default(), w: dim("width"), h: dim("height"), link });
+                    self.inl.push(Inl::Img { url: u, alt: attr(body, "alt").unwrap_or_default(), w: dim("width"), h: dim("height"), link, raw: tag.to_string() });
                 }
             }
             _ => {}
@@ -227,7 +298,7 @@ impl B<'_> {
             let al = b.html_align.last().copied().unwrap_or(Al::Left);
             match heading.take() {
                 Some(n) => {
-                    let t: String = v.iter().map(|x| if let Inl::Text { s, .. } = x { s.as_str() } else { "" }).collect();
+                    let t = plain_text(&v);
                     let slug = heading_slug(&t);
                     if al == Al::Left {
                         b.push(Kind::Heading(n, v, slug), src.clone());
@@ -239,8 +310,8 @@ impl B<'_> {
                 }
                 None if *li => {
                     *li = false;
-                    let blk = Block { kind: Kind::Para(v, Al::Left), src: src.clone() };
-                    b.push(Kind::List { start: None, tight: true, items: vec![Item { task: None, blocks: vec![blk] }] }, src.clone());
+                    let blk = Block { kind: Kind::Para(v, Al::Left), src: src.clone(), inner: None };
+                    b.push(Kind::List { start: None, tight: true, items: vec![Item { src: src.clone(), task: None, blocks: vec![blk] }] }, src.clone());
                 }
                 None => b.push(Kind::Para(v, al), src.clone()),
             }
@@ -359,6 +430,16 @@ impl B<'_> {
     }
 }
 
+pub fn plain_text(v: &[Inl]) -> String {
+    v.iter()
+        .map(|x| match x {
+            Inl::Text { s, .. } => s.as_str(),
+            Inl::Atom { show, .. } => show.as_str(),
+            _ => "",
+        })
+        .collect()
+}
+
 fn trim(mut v: Vec<Inl>) -> Vec<Inl> {
     while matches!(v.first(), Some(Inl::Br)) || matches!(v.first(), Some(Inl::Text { s, .. }) if s.trim().is_empty()) {
         v.remove(0);
@@ -427,32 +508,23 @@ fn url_len(s: &str) -> usize {
 
 const EMOJI: &str = "smile=😄 smiley=😃 grin=😁 laughing=😆 joy=😂 wink=😉 heart=❤ thumbsup=👍 +1=👍 thumbsdown=👎 -1=👎 ok_hand=👌 clap=👏 tada=🎉 rocket=🚀 fire=🔥 star=⭐ sparkles=✨ zap=⚡ bug=🐛 memo=📝 pencil=📝 book=📖 books=📚 warning=⚠ x=❌ white_check_mark=✅ heavy_check_mark=✔ construction=🚧 bulb=💡 lock=🔒 key=🔑 gear=⚙ wrench=🔧 hammer=🔨 package=📦 link=🔗 mag=🔍 eyes=👀 question=❓ exclamation=❗ information_source=ℹ arrow_right=➡ arrow_left=⬅ arrow_up=⬆ arrow_down=⬇ point_right=👉 calendar=📆 clock=🕐 email=📧 phone=☎ house=🏠 computer=💻 iphone=📱 file_folder=📁 open_file_folder=📂 page_facing_up=📄 clipboard=📋 chart_with_upwards_trend=📈 bar_chart=📊 100=💯 pray=🙏 muscle=💪 wave=👋 coffee=☕ recycle=♻ globe_with_meridians=🌐 art=🎨 speech_balloon=💬 pushpin=📌 paperclip=📎 trophy=🏆";
 
-fn emoji(t: &str) -> String {
+/// (awal, akhir, emoji) kode :nama: pertama.
+fn find_emoji(t: &str) -> Option<(usize, usize, &'static str)> {
     if t.matches(':').count() < 2 {
-        return t.to_string();
+        return None;
     }
     use std::sync::OnceLock;
     static M: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     let m = M.get_or_init(|| EMOJI.split(' ').filter_map(|p| p.split_once('=')).collect());
-    let mut o = String::new();
-    let mut rest = t;
-    while let Some(i) = rest.find(':') {
-        o += &rest[..i];
-        match rest[i + 1..].find(':') {
-            Some(k) => match m.get(&rest[i + 1..i + 1 + k]) {
-                Some(e) => {
-                    o += e;
-                    rest = &rest[i + k + 2..];
-                }
-                None => {
-                    o.push(':');
-                    rest = &rest[i + 1..];
-                }
-            },
-            None => break,
+    let mut from = 0;
+    while let Some(i) = t[from..].find(':').map(|k| k + from) {
+        let k = t[i + 1..].find(':')?;
+        if let Some(e) = m.get(&t[i + 1..i + 1 + k]) {
+            return Some((i, i + k + 2, e));
         }
+        from = i + 1;
     }
-    o + rest
+    None
 }
 
 /// LaTeX sederhana -> Unicode (pendekatan tanpa mesin matematika).
@@ -555,13 +627,14 @@ pub fn math(s: &str) -> String {
 
 pub fn parse(text: &str) -> Tree {
     let opt = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS | Options::ENABLE_MATH;
-    let mut b = B { text, stack: vec![Frame::Root(vec![])], links: vec![], inl: vec![], st: vec![], html_st: vec![], link: vec![], in_inline: false, implicit: None, html_align: vec![] };
+    let mut b = B { text, stack: vec![Frame::Root(vec![])], links: vec![], meta: vec![], ir: None, complex: false, inl: vec![], st: vec![], html_st: vec![], link: vec![], in_inline: false, implicit: None, html_align: vec![] };
     let mut slugs: HashMap<String, usize> = HashMap::new();
     let mut code: Option<(String, String)> = None;
     let mut meta: Option<String> = None;
     let mut html: Option<String> = None;
     let mut img: Option<(String, usize)> = None;
     let mut tbl: Option<(Vec<Al>, Vec<Vec<Inl>>, Vec<Vec<Vec<Inl>>>, Vec<Vec<Inl>>)> = None;
+    let mut tat: Vec<Vec<Range<usize>>> = vec![];
     let foot_n = |m: &mut Vec<String>, k: &str| -> usize {
         match m.iter().position(|x| x == k) {
             Some(i) => i + 1,
@@ -575,6 +648,12 @@ pub fn parse(text: &str) -> Tree {
     for (ev, r) in Parser::new_ext(text, opt).into_offset_iter() {
         let inline_ev = matches!(ev, Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) | Event::SoftBreak | Event::HardBreak | Event::InlineMath(_) | Event::DisplayMath(_) | Event::FootnoteReference(_) | Event::TaskListMarker(_))
             || matches!(ev, Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. } | Tag::Subscript | Tag::Superscript));
+        if inline_ev && code.is_none() && meta.is_none() && html.is_none() && !matches!(ev, Event::TaskListMarker(_)) {
+            b.ir = Some(match b.ir.take() {
+                Some(k) => k.start.min(r.start)..k.end.max(r.end),
+                None => r.clone(),
+            });
+        }
         if inline_ev && !b.in_inline && code.is_none() && meta.is_none() && html.is_none() && b.implicit.is_none() {
             b.implicit = Some(r.start);
         }
@@ -585,6 +664,8 @@ pub fn parse(text: &str) -> Tree {
             Event::Start(t) => match t {
                 Tag::Paragraph | Tag::Heading { .. } => {
                     b.in_inline = true;
+                    b.ir = None;
+                    b.complex = false;
                     b.inl.clear();
                 }
                 Tag::BlockQuote(k) => {
@@ -607,7 +688,11 @@ pub fn parse(text: &str) -> Tree {
                 }
                 Tag::HtmlBlock => html = Some(String::new()),
                 Tag::List(s) => b.stack.push(Frame::List { start: s, items: vec![], at: r.start, tight: true }),
-                Tag::Item => b.stack.push(Frame::Item { task: None, blocks: vec![] }),
+                Tag::Item => {
+                    b.ir = None;
+                    b.complex = false;
+                    b.stack.push(Frame::Item { task: None, blocks: vec![], at: r.start })
+                }
                 Tag::FootnoteDefinition(l) => {
                     let n = foot_n(&mut foots, &l);
                     b.stack.push(Frame::Foot(n.to_string(), vec![], r.start));
@@ -622,24 +707,42 @@ pub fn parse(text: &str) -> Tree {
                         })
                         .collect();
                     tbl = Some((al, vec![], vec![], vec![]));
+                    tat.clear();
                     b.in_inline = true;
                 }
                 Tag::TableHead | Tag::TableRow => {
                     if let Some(t) = &mut tbl {
                         t.3.clear();
                     }
+                    tat.push(vec![]);
                 }
-                Tag::TableCell => b.inl.clear(),
+                Tag::TableCell => {
+                    b.ir = None;
+                    b.complex = false;
+                    b.inl.clear();
+                }
                 Tag::Emphasis => b.st.push(ITALIC),
                 Tag::Strong => b.st.push(BOLD),
                 Tag::Strikethrough => b.st.push(STRIKE),
                 Tag::Subscript => b.st.push(SUB),
                 Tag::Superscript => b.st.push(SUP),
-                Tag::Link { dest_url, .. } => {
-                    let l = b.add_link(&dest_url);
+                Tag::Link { dest_url, title, link_type, .. } => {
+                    use pulldown_cmark::LinkType as L;
+                    let auto = matches!(link_type, L::Autolink);
+                    if !matches!(link_type, L::Inline | L::Autolink) {
+                        b.complex = true;
+                    }
+                    let l = b.add_link_meta(&dest_url, &title, auto);
                     b.link.push(Some(l));
                 }
-                Tag::Image { dest_url, .. } => img = Some((dest_url.to_string(), b.inl.len())),
+                Tag::Image { dest_url, link_type, .. } => {
+                    if link_type != pulldown_cmark::LinkType::Inline {
+                        b.complex = true;
+                    }
+                    img = Some((dest_url.to_string(), b.inl.len()));
+                    // penanda agar teks alt tidak menyatu dengan teks sebelumnya
+                    b.inl.push(Inl::Br);
+                }
                 Tag::MetadataBlock(_) => meta = Some(String::new()),
                 _ => {}
             },
@@ -674,18 +777,28 @@ pub fn parse(text: &str) -> Tree {
                     }
                     if !v.is_empty() {
                         let al = b.html_align.last().copied().unwrap_or(Al::Left);
-                        b.push(Kind::Para(v, al), r);
+                        let inner = b.take_inner();
+                        b.push_in(Kind::Para(v, al), r, inner);
                     }
                 }
                 TagEnd::Heading(l) => {
                     b.in_inline = false;
                     let v = trim(std::mem::take(&mut b.inl));
-                    let t: String = v.iter().map(|x| if let Inl::Text { s, .. } = x { s.as_str() } else { "" }).collect();
+                    let t = plain_text(&v);
                     let base = heading_slug(&t);
                     let n = slugs.entry(base.clone()).or_insert(0);
                     let slug = if *n == 0 { base } else { format!("{base}-{n}") };
                     *n += 1;
-                    b.push(Kind::Heading(l as u8, v, slug), r);
+                    // judul kosong: posisi setelah tanda '#'
+                    let inner = if b.ir.is_none() {
+                        let line = &text[r.start..];
+                        let h = line.chars().take_while(|c| *c == '#').count();
+                        let at = r.start + h + line[h..].starts_with(' ') as usize;
+                        (h > 0).then_some(at..at)
+                    } else {
+                        b.take_inner()
+                    };
+                    b.push_in(Kind::Heading(l as u8, v, slug), r, inner);
                 }
                 TagEnd::BlockQuote(_) => {
                     b.flush_implicit(r.end);
@@ -699,7 +812,19 @@ pub fn parse(text: &str) -> Tree {
                         if l == "math" {
                             b.push(Kind::Math(c), r);
                         } else {
-                            b.push(Kind::Code(l, c), r);
+                            // isi pagar kode di tingkat atas dapat disunting langsung
+                            let src = &text[r.clone()];
+                            let fence: String = src.chars().take_while(|c| *c == '`' || *c == '~').collect();
+                            let inner = if b.stack.len() == 1 && fence.len() >= 3 {
+                                src.find('\n').and_then(|a| {
+                                    let body = src.trim_end();
+                                    let z = body.rfind('\n')? + 1;
+                                    (z > a && body[z..].trim_start().starts_with(&fence)).then(|| r.start + a + 1..r.start + z.max(a + 1))
+                                })
+                            } else {
+                                None
+                            };
+                            b.push_in(Kind::Code(l, c), r, inner);
                         }
                     }
                 }
@@ -722,9 +847,9 @@ pub fn parse(text: &str) -> Tree {
                     while matches!(b.stack.last(), Some(Frame::Details { .. })) {
                         b.close_details(r.end);
                     }
-                    if let Some(Frame::Item { task, blocks }) = b.stack.pop() {
+                    if let Some(Frame::Item { task, blocks, at }) = b.stack.pop() {
                         if let Some(Frame::List { items, .. }) = b.stack.last_mut() {
-                            items.push(Item { task, blocks });
+                            items.push(Item { src: at..r.end, task, blocks });
                         }
                     }
                 }
@@ -738,7 +863,8 @@ pub fn parse(text: &str) -> Tree {
                     b.in_inline = false;
                     b.inl.clear();
                     if let Some((al, head, rows, _)) = tbl.take() {
-                        b.push(Kind::Table { al, head, rows }, r);
+                        let at = std::mem::take(&mut tat);
+                        b.push(Kind::Table { al, head, rows, at }, r);
                     }
                 }
                 TagEnd::TableHead => {
@@ -755,6 +881,19 @@ pub fn parse(text: &str) -> Tree {
                 TagEnd::TableCell => {
                     let v = trim(std::mem::take(&mut b.inl));
                     b.html_st.clear();
+                    // sel kosong: titik sisip setelah spasi pertama
+                    let cell = if b.ir.is_none() && !b.complex {
+                        let lead = text[r.clone()].starts_with('|') as usize;
+                        let at = r.start + lead;
+                        let at = at + (at < r.end && text[at..].starts_with(' ')) as usize;
+                        at..at
+                    } else {
+                        // rentang terbalik = tidak boleh disunting langsung
+                        b.take_inner().unwrap_or(1..0)
+                    };
+                    if let Some(x) = tat.last_mut() {
+                        x.push(cell);
+                    }
                     if let Some(t) = &mut tbl {
                         t.3.push(v);
                     }
@@ -768,8 +907,9 @@ pub fn parse(text: &str) -> Tree {
                 TagEnd::Image => {
                     if let Some((url, at)) = img.take() {
                         let alt: String = b.inl.drain(at.min(b.inl.len())..).map(|x| if let Inl::Text { s, .. } = x { s } else { String::new() }).collect();
+                        let raw = text[r.clone()].to_string();
                         let link = b.cur_link();
-                        b.inl.push(Inl::Img { url, alt, w: None, h: None, link });
+                        b.inl.push(Inl::Img { url, alt, w: None, h: None, link, raw });
                     }
                 }
                 TagEnd::MetadataBlock(_) => {
@@ -810,10 +950,11 @@ pub fn parse(text: &str) -> Tree {
             Event::InlineHtml(t) => b.html_tag(&t),
             Event::InlineMath(t) => {
                 let m = math(&t);
-                b.text(&m, ITALIC);
+                b.atom(&m, &text[r.clone()], 0);
             }
             Event::DisplayMath(t) => {
                 let m = math(&t);
+                b.complex = true;
                 b.text(&format!("\u{2}{m}\u{2}"), 0);
             }
             Event::SoftBreak => b.text(" ", 0),
@@ -823,7 +964,7 @@ pub fn parse(text: &str) -> Tree {
                 let n = foot_n(&mut foots, &l);
                 let k = b.add_link(&format!("#fn-{n}"));
                 b.link.push(Some(k));
-                b.text(&n.to_string(), SUP);
+                b.atom(&n.to_string(), &text[r.clone()], 0);
                 b.link.pop();
             }
             Event::TaskListMarker(c) => {
@@ -845,7 +986,7 @@ pub fn parse(text: &str) -> Tree {
         Some(Frame::Root(v)) => v,
         _ => vec![],
     };
-    Tree { blocks, links: b.links }
+    Tree { blocks, links: b.links, meta: b.meta }
 }
 
 #[cfg(test)]
@@ -857,6 +998,7 @@ mod tests {
                 Inl::Text { s, .. } => s.clone(),
                 Inl::Img { url, .. } => format!("<{url}>"),
                 Inl::Br => "\n".into(),
+                Inl::Atom { show, .. } => show.clone(),
             })
             .collect()
     }

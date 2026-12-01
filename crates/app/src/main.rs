@@ -14,8 +14,10 @@ mod md;
 mod ops;
 mod panels;
 mod preview;
+mod rich;
 mod store;
 mod theme;
+mod titlebar;
 mod ui;
 
 use eframe::egui;

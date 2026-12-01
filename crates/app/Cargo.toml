@@ -9,6 +9,7 @@ name = "AllInMarkdown"
 path = "src/main.rs"
 
 [dependencies]
+raw-window-handle = "0.6"
 aim-core = { path = "../core" }
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "clipboard", "links", "system_fonts"] }

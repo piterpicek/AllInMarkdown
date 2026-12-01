@@ -280,6 +280,28 @@ pub fn table(rows: usize, cols: usize) -> String {
     s.trim_end().to_string()
 }
 
+/// Sel-sel satu baris tabel pipa.
+pub fn split_row(l: &str) -> Vec<String> {
+    let t = l.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = if t.ends_with('|') && !t.ends_with("\\|") { &t[..t.len() - 1] } else { t };
+    let mut v = vec![String::new()];
+    let mut esc = false;
+    let mut tick = false;
+    for c in t.chars() {
+        if c == '`' {
+            tick = !tick;
+        }
+        if c == '|' && !esc && !tick {
+            v.push(String::new());
+        } else {
+            v.last_mut().unwrap().push(c);
+        }
+        esc = c == '\\' && !esc;
+    }
+    v.iter().map(|s| s.trim().to_string()).collect()
+}
+
 /// Rapikan tabel pipa di sekitar kursor. false bila kursor tidak di dalam tabel.
 pub fn format_table(b: &mut Buffer) -> bool {
     let line = b.sel.cur.line;
@@ -295,27 +317,8 @@ pub fn format_table(b: &mut Buffer) -> bool {
     while z + 1 < b.lines.len() && is(&b.lines[z + 1]) {
         z += 1;
     }
-    let split = |l: &str| -> Vec<String> {
-        let t = l.trim();
-        let t = t.strip_prefix('|').unwrap_or(t);
-        let t = if t.ends_with('|') && !t.ends_with("\\|") { &t[..t.len() - 1] } else { t };
-        let mut v = vec![String::new()];
-        let mut esc = false;
-        let mut tick = false;
-        for c in t.chars() {
-            if c == '`' {
-                tick = !tick;
-            }
-            if c == '|' && !esc && !tick {
-                v.push(String::new());
-            } else {
-                v.last_mut().unwrap().push(c);
-            }
-            esc = c == '\\' && !esc;
-        }
-        v.iter().map(|s| s.trim().to_string()).collect()
-    };
-    let grid: Vec<Vec<String>> = (a..=z).map(|i| split(&b.lines[i])).collect();
+    let split = split_row;
+    let grid: Vec<Vec<String>> = (a..=z).map(|i| split(b.lines[i].as_str())).collect();
     let sep = |r: &Vec<String>| r.iter().all(|c| !c.is_empty() && c.chars().all(|k| matches!(k, '-' | ':')) && c.contains('-'));
     if grid.len() < 2 || !sep(&grid[1]) {
         return false;

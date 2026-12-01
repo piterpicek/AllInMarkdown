@@ -189,14 +189,16 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     v.menu_corner_radius = egui::CornerRadius::ZERO;
     v.window_shadow = egui::Shadow::NONE;
     v.popup_shadow = egui::Shadow::NONE;
-    ctx.set_visuals_of(if dark { egui::Theme::Dark } else { egui::Theme::Light }, v);
+    // sama untuk kedua slot: tema Windows tidak boleh memengaruhi bingkai pertama
+    ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+    ctx.set_visuals_of(egui::Theme::Light, v);
     ctx.all_styles_mut(|s| {
         s.animation_time = 0.0;
         s.scroll_animation = egui::style::ScrollAnimation::none();
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
         s.spacing.button_padding = egui::vec2(8.0, 2.0);
         s.spacing.menu_margin = egui::Margin::same(2);
-        s.spacing.scroll = egui::style::ScrollStyle::solid();
+        s.spacing.scroll = egui::style::ScrollStyle { foreground_color: true, bar_width: 10.0, bar_inner_margin: 2.0, handle_min_length: 24.0, dormant_handle_opacity: 0.28, active_handle_opacity: 0.4, interact_handle_opacity: 0.6, ..egui::style::ScrollStyle::solid() };
         s.interaction.tooltip_delay = 0.4;
         for (k, sz) in [(egui::TextStyle::Body, 13.0), (egui::TextStyle::Button, 13.0), (egui::TextStyle::Small, 11.0), (egui::TextStyle::Heading, 17.0)] {
             s.text_styles.insert(k, FontId::new(sz, FontFamily::Proportional));

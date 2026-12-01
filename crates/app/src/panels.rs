@@ -130,6 +130,12 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
                 }
                 w::sep(ui, p);
                 item(ui, &mut run, Cmd::FormatTable, None);
+                w::submenu(ui, tr("Table"), |ui| {
+                    w::popup_style(ui);
+                    for n in 0..4 {
+                        item(ui, &mut run, Cmd::TableOp(n), None);
+                    }
+                });
             });
             top(ui, tr("View"), &mut |ui| {
                 let m = app.docs.get(app.active).map(|d| d.mode).unwrap_or_default();
@@ -772,6 +778,10 @@ fn outline(app: &mut App, ui: &mut Ui) {
         }
     });
     if let Some((l, slug)) = go {
+        if d.mode == Mode::Editor {
+            app.jump_line(l);
+            return;
+        }
         let crate::doc::Doc { ed, buf, view, mode, live, .. } = d;
         *live = None;
         ed.goto(buf, crate::buffer::Pos::new(l, 0));
@@ -1152,7 +1162,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
             edit = Some(r.clone());
         }
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rr.with_min_y(hd.bottom())));
-        let mut cx = Ctx { images: &mut app.images, dark: app.st.dark, size: app.st.size + 1.0, doc_dir: h.dir.clone(), root, live: false, acts: vec![], caret: None };
+        let mut cx = Ctx { images: &mut app.images, dark: app.st.dark, size: app.st.size + 1.0, doc_dir: h.dir.clone(), root, live: false, acts: vec![], caret: None, rich: None, src: String::new() };
         h.view.ui(&mut c, &mut cx, Id::unique(("home", &h.dir)), None);
         acts = cx.acts;
     }

@@ -2,7 +2,7 @@
 use aim_core::i18n::tr;
 use crate::images::{Images, Pic};
 use crate::md::{self, Al, Alert, Block, Inl, Item, Kind, Tree};
-use crate::{hl, theme};
+use crate::{hl, rich, theme};
 use eframe::egui::{self, text::LayoutJob, text_selection::LabelSelectionState, vec2, Align, Color32, CornerRadius, Frame, Id, Label, Margin, Rect, RichText, Sense, Stroke, TextFormat, Ui};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,6 +16,8 @@ pub enum Act {
     Edit(usize, Option<(String, usize)>),
     /// klik ganda: lompat ke sumber
     Source(usize),
+    /// pilih blok sebagai objek
+    Object(usize),
 }
 
 #[derive(Default)]
@@ -43,6 +45,18 @@ pub struct Ctx<'a> {
     pub acts: Vec<Act>,
     /// teks label yang diklik dan posisi karakternya
     pub caret: Option<(String, usize)>,
+    /// mode Editor: keadaan teks kaya
+    pub rich: Option<RichCx<'a>>,
+    /// teks sumber (mode Editor)
+    pub src: String,
+}
+
+pub struct RichCx<'a> {
+    pub st: &'a rich::Rich,
+    pub focused: bool,
+    pub geoms: Vec<rich::Geom>,
+    pub evs: Vec<rich::Ev>,
+    pub revealed: bool,
 }
 
 impl View {
@@ -51,8 +65,12 @@ impl View {
             let t = md::parse(text);
             // pertahankan tinggi blok awal yang sama agar gulir tidak melompat
             let same = t.blocks.iter().zip(&self.tree.blocks).take_while(|(a, b)| a.src == b.src).count();
+            let max = t.blocks.len().min(self.tree.blocks.len()) - same;
+            let tail = t.blocks.iter().rev().zip(self.tree.blocks.iter().rev()).take(max).take_while(|(a, b)| a.src.len() == b.src.len()).count();
+            let keep: Vec<f32> = self.heights[self.heights.len().saturating_sub(tail)..].to_vec();
             self.heights.truncate(same);
-            self.heights.resize(t.blocks.len(), -1.0);
+            self.heights.resize(t.blocks.len() - keep.len(), -1.0);
+            self.heights.extend(keep);
             self.tree = t;
             self.rev = rev;
         }
@@ -82,13 +100,17 @@ impl View {
     /// Gambar. `edit` = (blok pertama..terakhir digantikan, penggambar) pada mode langsung.
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Ctx, id: Id, mut edit: Option<(std::ops::Range<usize>, &mut dyn FnMut(&mut Ui))>) {
         let p = theme::pal(cx.dark);
-        let rect = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(rect, 0.0, p.bg);
-        let mut sa = egui::ScrollArea::vertical().id_salt(id).auto_shrink(false);
+        let outer = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(outer, 0.0, p.bg);
+        let rect = outer.with_max_x(outer.right() - crate::ui::BAR);
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("pv-inner"));
+        let outer_ui = ui;
+        let ui = &mut inner;
+        let mut sa = egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         if let Some(y) = self.set_y.take() {
             sa = sa.vertical_scroll_offset(y);
         }
-        sa.show(ui, |ui| {
+        let out = sa.show(ui, |ui| {
             let full = ui.available_width();
             let w = (full - 48.0).clamp(160.0, 900.0);
             let key = ((cx.size * 10.0) as u32, cx.dark);
@@ -145,7 +167,22 @@ impl View {
                             let clicked = ui.input(|k| k.pointer.primary_clicked() && k.pointer.interact_pos().map(|q| rr.contains(q) && clip.contains(q)).unwrap_or(false));
                             let dbl = ui.input(|k| k.pointer.button_double_clicked(egui::PointerButton::Primary) && k.pointer.interact_pos().map(|q| rr.contains(q) && clip.contains(q)).unwrap_or(false));
                             let top_layer = ui.input(|k| k.pointer.interact_pos()).map(|q| ui.ctx().layer_id_at(q) == Some(ui.layer_id())).unwrap_or(false);
-                            if cx.live && clicked && top_layer && cx.acts.is_empty() {
+                            if cx.rich.is_some() {
+                                // objek (gambar, rumus, blok rumit): klik memilih, klik ganda membuka sumbernya
+                                let q = ui.input(|k| k.pointer.interact_pos()).unwrap_or_default();
+                                let text = cx.rich.as_ref().map(|r| r.geoms.iter().any(|g| g.rect.contains(q))).unwrap_or(false);
+                                let own = matches!(b.kind, Kind::List { .. } | Kind::Table { .. } | Kind::Quote(..) | Kind::Code(..)) || b.inner.is_some() && !only_img(b);
+                                if top_layer && !text && cx.acts.is_empty() && cx.rich.as_ref().map(|r| r.evs.is_empty()).unwrap_or(true) {
+                                    if dbl {
+                                        cx.acts.push(Act::Edit(i, None));
+                                    } else if clicked && (!own || matches!(b.kind, Kind::Rule)) {
+                                        cx.acts.push(Act::Object(i));
+                                    }
+                                }
+                                if cx.rich.as_ref().map(|r| r.st.object == Some(i)).unwrap_or(false) {
+                                    ui.painter().rect_stroke(rr.expand2(vec2(4.0, 1.0)), 0.0, Stroke::new(2.0, p.link), egui::StrokeKind::Outside);
+                                }
+                            } else if cx.live && clicked && top_layer && cx.acts.is_empty() {
                                 let at = cx.caret.take();
                                 cx.acts.push(Act::Edit(i, at));
                             } else if !cx.live && dbl && top_layer {
@@ -165,7 +202,7 @@ impl View {
                     self.tree = tree;
                 });
             });
-            if cx.live {
+            if cx.live || cx.rich.is_some() {
                 // area kosong di bawah: tambah blok
                 let r = ui.allocate_response(vec2(full, (clip.height() * 0.5).max(80.0)), Sense::click());
                 if r.clicked() && cx.acts.is_empty() {
@@ -176,6 +213,12 @@ impl View {
             }
             self.top_block = top.unwrap_or(0);
         });
+        let mut y = out.state.clamped_offset().y;
+        let track = Rect::from_min_max(egui::pos2(outer.right() - crate::ui::BAR, outer.top()), outer.max);
+        if crate::ui::vscroll(outer_ui, track, id.with("vs"), p, &mut y, out.content_size.y, out.inner_rect.height(), cx.size * 1.5) {
+            self.set_y = Some(y);
+            outer_ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -186,8 +229,11 @@ fn job(tree: &Tree, v: &[Inl], cx: &Ctx, size: f32, bold: bool, color: Color32) 
     let mut n = 0;
     for i in v {
         match i {
-            Inl::Text { s, st, link } => {
+            Inl::Text { s, st, link } | Inl::Atom { show: s, st, link, .. } => {
                 let code = st & (md::CODE | md::KBD) != 0;
+                // catatan kaki ditinggikan
+                let sup = matches!(i, Inl::Atom { raw, .. } if raw.starts_with("[^"));
+                let st = &(*st | if sup { md::SUP } else { 0 });
                 let b = bold || st & md::BOLD != 0;
                 let small = st & (md::SUB | md::SUP) != 0;
                 let sz = size * if code { 0.88 } else if small { 0.75 } else { 1.0 };
@@ -324,6 +370,122 @@ fn picture(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, url: &str, alt: &str, w: Opti
     }
 }
 
+fn only_img(b: &Block) -> bool {
+    matches!(&b.kind, Kind::Para(v, _) if v.iter().any(|i| matches!(i, Inl::Img { .. })) && v.iter().all(|i| matches!(i, Inl::Img { .. } | Inl::Br) || matches!(i, Inl::Text { s, .. } if s.trim().is_empty())))
+}
+
+/// Gambar seleksi, teks, dan kursor satu potongan teks; tangani tetikus.
+#[allow(clippy::too_many_arguments)]
+fn rich_label(ui: &mut Ui, cx: &mut Ctx, start: usize, cells: &[rich::Cell], j: Option<LayoutJob>, al: Al, size: f32, bold: bool, color: Color32) {
+    let p = theme::pal(cx.dark);
+    let Some(r) = cx.rich.as_mut() else { return };
+    let (mut job, lens) = rich::job(cells, p, size, bold, color);
+    let wrap = j.is_none();
+    if let Some(k) = j {
+        job = k;
+    }
+    let avail = ui.available_width();
+    job.wrap.max_width = if wrap { avail } else { f32::INFINITY };
+    job.halign = match al {
+        Al::Left => Align::LEFT,
+        Al::Center => Align::Center,
+        Al::Right => Align::RIGHT,
+    };
+    let g = ui.painter().layout_job(job);
+    let h = g.size().y.max(size * 1.5);
+    let (rect, resp) = ui.allocate_exact_size(vec2(if wrap { avail } else { g.size().x.max(avail) }.max(8.0), h), Sense::click_and_drag());
+    let pos = match al {
+        Al::Left => rect.min,
+        Al::Center => rect.center_top(),
+        Al::Right => rect.right_top(),
+    };
+    let geom = rich::Geom { start, pos, rect, galley: g.clone(), lens };
+    if let Some((a, b)) = r.st.sel_in(start, cells.len()) {
+        let (x, y) = (geom.caret(a), geom.caret(b));
+        for row in &g.rows {
+            let rr = row.rect().translate(pos.to_vec2());
+            if rr.bottom() <= x.top() + 1.0 || rr.top() >= y.bottom() - 1.0 {
+                continue;
+            }
+            let l = if x.top() >= rr.top() - 1.0 { x.left() } else { rr.left() };
+            let e = if y.bottom() <= rr.bottom() + 1.0 { y.left() } else { rr.right() + 5.0 };
+            ui.painter().rect_filled(Rect::from_min_max(egui::pos2(l, rr.top()), egui::pos2(e.max(l + 2.0), rr.bottom())), 0.0, p.sel);
+        }
+    }
+    ui.painter().galley(pos, g, color);
+    if r.st.leaf == Some(start) {
+        let c = geom.caret(r.st.caret);
+        if r.st.reveal {
+            ui.scroll_to_rect(c.expand(24.0), None);
+            r.revealed = true;
+        }
+        if r.focused {
+            let t = ui.input(|i| i.time) - r.st.blink;
+            if t % 1.06 < 0.53 {
+                ui.painter().rect_filled(Rect::from_min_size(c.left_top(), vec2(1.6, c.height())), 0.0, p.fg);
+            }
+            ui.ctx().request_repaint_after_secs((0.53 - (t % 0.53)) as f32 + 0.01);
+            ui.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect, cursor_rect: c, should_interrupt_composition: false });
+                o.mutable_text_under_cursor = true;
+            });
+        }
+    }
+    let (pressed, ptr, shift, ctrl) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos(), i.modifiers.shift, i.modifiers.command));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    if let Some(q) = ptr {
+        let idx = geom.hit(q);
+        let link = cells.get(idx.min(cells.len().saturating_sub(1))).and_then(|c| c.link.as_ref()).map(|l| l.url.clone());
+        if resp.is_pointer_button_down_on() && pressed {
+            if let (Some(u), true) = (&link, ctrl) {
+                cx.acts.push(Act::Link(u.clone()));
+            } else {
+                r.evs.push(rich::Ev::Press { start, idx, shift, clicks: 1 });
+            }
+        } else if resp.triple_clicked() {
+            r.evs.push(rich::Ev::Press { start, idx, shift: false, clicks: 3 });
+        } else if resp.double_clicked() {
+            r.evs.push(rich::Ev::Press { start, idx, shift: false, clicks: 2 });
+        } else if r.st.dragging && ui.input(|i| i.pointer.primary_down() && i.pointer.delta() != egui::Vec2::ZERO) && rect.contains(q) {
+            r.evs.push(rich::Ev::Drag { start, idx });
+        }
+        if resp.hovered() {
+            if let Some(u) = link {
+                if ctrl {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                resp.on_hover_text_at_pointer(format!("{u}\n{}", tr("Ctrl+click to open")));
+            }
+        }
+    }
+    r.geoms.push(geom);
+}
+
+/// Teks blok: bisa disunting langsung pada mode Editor bila sumbernya diketahui.
+#[allow(clippy::too_many_arguments)]
+fn text(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, v: &[Inl], inner: Option<&std::ops::Range<usize>>, size: f32, bold: bool, al: Al, color: Color32) {
+    let Some(r) = inner.filter(|r| r.start <= r.end) else { return para(ui, cx, tree, v, size, bold, al, color) };
+    let Some(rc) = &cx.rich else { return para(ui, cx, tree, v, size, bold, al, color) };
+    let img = v.iter().any(|i| matches!(i, Inl::Img { .. }));
+    let focus = rc.st.leaf == Some(r.start);
+    let only = img && v.iter().all(|i| matches!(i, Inl::Img { .. } | Inl::Br) || matches!(i, Inl::Text { s, .. } if s.trim().is_empty()));
+    if only {
+        return para(ui, cx, tree, v, size, bold, al, color);
+    }
+    let cells = if focus { rc.st.cells.clone() } else { rich::cells(tree, v) };
+    rich_label(ui, cx, r.start, &cells, None, al, size, bold, color);
+    // gambar di tengah paragraf ditampilkan di bawah teksnya
+    if img {
+        for i in v {
+            if let Inl::Img { url, alt, w, h, link, .. } = i {
+                picture(ui, cx, tree, url, alt, *w, *h, *link);
+            }
+        }
+    }
+}
+
 fn para(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, v: &[Inl], size: f32, bold: bool, al: Al, color: Color32) {
     if !v.iter().any(|i| matches!(i, Inl::Img { .. })) {
         let (j, l) = job(tree, v, cx, size, bold, color);
@@ -342,7 +504,7 @@ fn para(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, v: &[Inl], size: f32, bold: bool
             ui.with_layout(layout, |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 for i in g {
-                    if let Inl::Img { url, alt, w, h, link } = i {
+                    if let Inl::Img { url, alt, w, h, link, .. } = i {
                         picture(ui, cx, tree, url, alt, *w, *h, *link);
                     }
                 }
@@ -372,7 +534,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, b: &Block, det: &mut HashMap<us
         Kind::Heading(l, v, _) => {
             let k = [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][(*l as usize - 1).min(5)];
             ui.add_space(sz * 0.45);
-            para(ui, cx, tree, v, sz * k, true, Al::Left, if *l == 6 { p.muted } else { p.fg });
+            text(ui, cx, tree, v, b.inner.as_ref(), sz * k, true, Al::Left, if *l == 6 { p.muted } else { p.fg });
             if *l <= 2 {
                 ui.add_space(sz * 0.25);
                 let r = ui.allocate_space(vec2(ui.available_width(), 1.0)).1;
@@ -381,11 +543,11 @@ fn block(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, b: &Block, det: &mut HashMap<us
             ui.add_space(gap * 0.8);
         }
         Kind::Para(v, al) => {
-            para(ui, cx, tree, v, sz, false, *al, p.fg);
+            text(ui, cx, tree, v, b.inner.as_ref(), sz, false, *al, p.fg);
             ui.add_space(gap);
         }
         Kind::Code(lang, c) => {
-            code_block(ui, cx, lang, c);
+            code_block(ui, cx, lang, c, b.inner.as_ref());
             ui.add_space(gap);
         }
         Kind::Math(m) => {
@@ -417,7 +579,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, b: &Block, det: &mut HashMap<us
                     for (i, k) in v.iter().enumerate() {
                         match &k.kind {
                             Kind::Para(t, al) => {
-                                para(ui, cx, tree, t, sz, false, *al, if a.is_some() { p.fg } else { p.muted });
+                                text(ui, cx, tree, t, k.inner.as_ref(), sz, false, *al, if a.is_some() { p.fg } else { p.muted });
                                 ui.add_space(if i + 1 < v.len() { gap } else { 3.0 });
                             }
                             _ => block(ui, cx, tree, k, det, depth + 1),
@@ -435,8 +597,8 @@ fn block(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, b: &Block, det: &mut HashMap<us
                 ui.add_space(gap * 0.7);
             }
         }
-        Kind::Table { al, head, rows } => {
-            table(ui, cx, tree, al, head, rows, Id::unique(("tb", b.src.start)));
+        Kind::Table { al, head, rows, at } => {
+            table(ui, cx, tree, al, head, rows, at, Id::unique(("tb", b.src.start)));
             ui.add_space(gap);
         }
         Kind::Rule => {
@@ -473,7 +635,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, b: &Block, det: &mut HashMap<us
                 ui.vertical(|ui| {
                     for k in v {
                         if let Kind::Para(t, al) = &k.kind {
-                            para(ui, cx, tree, t, sz * 0.85, false, *al, p.muted);
+                            text(ui, cx, tree, t, k.inner.as_ref(), sz * 0.85, false, *al, p.muted);
                         } else {
                             block(ui, cx, tree, k, det, depth + 1);
                         }
@@ -488,7 +650,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, b: &Block, det: &mut HashMap<us
             let row: Vec<_> = v.iter().map(|k| t(&k.1)).collect();
             if !head.is_empty() {
                 let al = vec![Al::Left; head.len()];
-                table(ui, cx, tree, &al, &head, &[row], Id::unique(("meta", b.src.start)));
+                table(ui, cx, tree, &al, &head, &[row], &[], Id::unique(("meta", b.src.start)));
                 ui.add_space(gap);
             }
         }
@@ -536,10 +698,15 @@ fn list(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, start: Option<u64>, tight: bool,
             }
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
+                if let (Some(at), true) = (it.bare(&cx.src), cx.rich.is_some()) {
+                    // butir kosong tetap bisa diketik
+                    let cells = cx.rich.as_ref().filter(|r| r.st.leaf == Some(at)).map(|r| r.st.cells.clone()).unwrap_or_default();
+                    rich_label(ui, cx, at, &cells, None, Al::Left, sz, false, p.fg);
+                }
                 for k in &it.blocks {
                     match &k.kind {
                         Kind::Para(v, al) if tight => {
-                            para(ui, cx, tree, v, sz, false, *al, p.fg);
+                            text(ui, cx, tree, v, k.inner.as_ref(), sz, false, *al, p.fg);
                             ui.add_space(sz * 0.2);
                         }
                         _ => block(ui, cx, tree, k, det, depth + 1),
@@ -550,7 +717,7 @@ fn list(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, start: Option<u64>, tight: bool,
     }
 }
 
-fn code_block(ui: &mut Ui, cx: &mut Ctx, lang: &str, c: &str) {
+fn code_block(ui: &mut Ui, cx: &mut Ctx, lang: &str, c: &str, inner: Option<&std::ops::Range<usize>>) {
     let p = theme::pal(cx.dark);
     let sz = cx.size * 0.86;
     let r = Frame::new().fill(p.code_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
@@ -564,6 +731,26 @@ fn code_block(ui: &mut Ui, cx: &mut Ctx, lang: &str, c: &str) {
             for (a, b, col) in hl::code(l, lang, p) {
                 j.append(&l[a..b].replace('\t', "    "), 0.0, f(col));
             }
+        }
+        if let (Some(r), Some(rc)) = (inner, &cx.rich) {
+            let focus = rc.st.leaf == Some(r.start);
+            let cells = if focus { rc.st.cells.clone() } else { rich::code_cells(c) };
+            let src: String = if focus { cells.iter().map(|c| if let rich::G::C(k) = c.g { k } else { '\n' }).collect() } else { c.to_string() };
+            let mut j = LayoutJob { wrap: egui::text::TextWrapping::no_max_width(), ..Default::default() };
+            let f = |col| TextFormat { font_id: theme::mono(sz), color: col, line_height: Some(sz * 1.4), ..Default::default() };
+            for (i, l) in src.split('\n').enumerate() {
+                if i > 0 {
+                    j.append("\n", 0.0, f(p.fg));
+                }
+                for (a, b, col) in hl::code(l, lang, p) {
+                    j.append(&l[a..b], 0.0, f(col));
+                }
+            }
+            let start = r.start;
+            egui::ScrollArea::horizontal().id_salt(("codeed", start)).auto_shrink([false, true]).show(ui, |ui| {
+                rich_label(ui, cx, start, &cells, Some(j), Al::Left, sz, false, p.fg);
+            });
+            return;
         }
         egui::ScrollArea::horizontal().id_salt(aim_core::assets::hash(c.as_bytes())).auto_shrink([false, true]).show(ui, |ui| {
             ui.add(Label::new(j).selectable(true).extend());
@@ -582,7 +769,8 @@ fn code_block(ui: &mut Ui, cx: &mut Ctx, lang: &str, c: &str) {
     }
 }
 
-fn table(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, al: &[Al], head: &[Vec<Inl>], rows: &[Vec<Vec<Inl>>], id: Id) {
+#[allow(clippy::too_many_arguments)]
+fn table(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, al: &[Al], head: &[Vec<Inl>], rows: &[Vec<Vec<Inl>>], at: &[Vec<std::ops::Range<usize>>], id: Id) {
     let p = theme::pal(cx.dark);
     let sz = cx.size;
     let n = head.len().max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
@@ -600,6 +788,16 @@ fn table(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, al: &[Al], head: &[Vec<Inl>], r
     for &r in &sample {
         for c in 0..n {
             let v = cell(r, c);
+            // sel yang sedang disunting memakai isi lokalnya
+            if let Some(rc) = &cx.rich {
+                if let (Some(x), Some(l)) = (at.get(r).and_then(|x| x.get(c)), rc.st.leaf) {
+                    if x.start == l {
+                        let mut j = rich::job(&rc.st.cells, p, sz, r == 0, p.fg).0;
+                        j.wrap.max_width = f32::INFINITY;
+                        nat[c] = nat[c].max(ui.painter().layout_job(j).size().x + 6.0);
+                    }
+                }
+            }
             let has_img = v.iter().any(|i| matches!(i, Inl::Img { .. }));
             let (mut j, _) = job(tree, v, cx, sz, r == 0, p.fg);
             j.wrap.max_width = f32::INFINITY;
@@ -631,7 +829,7 @@ fn table(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, al: &[Al], head: &[Vec<Inl>], r
                 let rect = Rect::from_min_size(egui::pos2(x + px, y + py), vec2(*w, 10_000.0));
                 let mut ch = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt((id, r, c)));
                 ch.spacing_mut().item_spacing = vec2(2.0, 0.0);
-                para(&mut ch, cx, tree, cell(r, c), sz, r == 0, al.get(c).copied().unwrap_or(Al::Left), p.fg);
+                text(&mut ch, cx, tree, cell(r, c), at.get(r).and_then(|x| x.get(c)), sz, r == 0, al.get(c).copied().unwrap_or(Al::Left), p.fg);
                 h = h.max(ch.min_rect().height());
                 x += w + 2.0 * px;
             }

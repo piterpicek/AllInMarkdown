@@ -75,6 +75,7 @@ dependencies = [
  "eframe",
  "image",
  "pulldown-cmark",
+ "raw-window-handle",
  "regex",
  "resvg",
  "rfd",

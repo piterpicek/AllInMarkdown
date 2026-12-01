@@ -48,6 +48,7 @@ pub struct Doc {
     pub sync: f32,
     pub read_only: bool,
     seq: u64,
+    pub rich: crate::rich::Rich,
 }
 
 /// Cari posisi kursor di sumber Markdown dari teks tampilan yang diklik: huruf tampilan
@@ -121,6 +122,7 @@ impl Doc {
             sync: -1.0,
             read_only: false,
             seq: 0,
+            rich: Default::default(),
         }
     }
     pub fn open(uid: u64, p: &Path, mode: Mode) -> io::Result<Doc> {

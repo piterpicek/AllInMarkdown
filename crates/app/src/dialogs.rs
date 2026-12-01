@@ -80,6 +80,23 @@ pub fn modal(app: &mut App, ctx: &egui::Context) {
                 _ => {}
             }
         }
+        Modal::Link(mut u) => {
+            let (b, c) = ui::dialog(ctx, dark, "link", tr("Link"), 400.0, |ui| {
+                edit(ui, &mut u, "https://");
+                ui.weak(tr("Leave empty to remove the link."));
+                ui::buttons(ui, &[tr("OK"), tr("Cancel")])
+            });
+            match pick(b, c, enter) {
+                R::Ok => {
+                    if let Some(d) = app.doc() {
+                        d.rich_link(&u);
+                        d.rich.focus = true;
+                    }
+                }
+                R::Keep => app.modal = Some(Modal::Link(u)),
+                _ => {}
+            }
+        }
         Modal::Palette(mut q, mut sel) => {
             let all = commands();
             let (up, dn) = ctx.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
@@ -615,6 +632,15 @@ impl App {
     pub fn insert_table(&mut self, r: usize, k: usize) {
         let t = crate::ops::table(r, k);
         if let Some(d) = self.doc() {
+            if d.mode == Mode::Editor && d.live.is_none() {
+                if !d.rich.active() {
+                    let e = d.buf.text().trim_end().len();
+                    d.rich_virt(e, "");
+                }
+                d.rich_block(&mut |d| crate::ops::insert_block(&mut d.buf, &t));
+                d.rich.focus = true;
+                return;
+            }
             if let Some(l) = &mut d.live {
                 l.text = if l.text.trim().is_empty() { t } else { format!("{}\n\n{t}", l.text) };
                 d.live_apply();

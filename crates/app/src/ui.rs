@@ -110,6 +110,65 @@ pub fn group<R>(ui: &mut Ui, p: &Pal, title: &str, f: impl FnOnce(&mut Ui) -> R)
     r.inner
 }
 
+pub const BAR: f32 = 17.0;
+
+/// Bilah gulir vertikal klasik (panah, lintasan, batang). true bila offset berubah.
+#[allow(clippy::too_many_arguments)]
+pub fn vscroll(ui: &Ui, track: Rect, id: Id, p: &Pal, offset: &mut f32, content: f32, view: f32, line: f32) -> bool {
+    let painter = ui.painter_at(track);
+    let dark = p.bg.r() < 128;
+    let (bg, th, hot, down) = if dark { (p.chrome, Color32::from_gray(77), Color32::from_gray(110), Color32::from_gray(140)) } else { (Color32::from_gray(0xf0), Color32::from_gray(0xc2), Color32::from_gray(0xa6), Color32::from_gray(0x60)) };
+    painter.rect_filled(track, 0.0, bg);
+    let max = (content - view).max(0.0);
+    let before = *offset;
+    let mut off = offset.clamp(0.0, max);
+    let up = Rect::from_min_size(track.min, vec2(track.width(), BAR));
+    let dn = Rect::from_min_max(Pos2::new(track.left(), track.bottom() - BAR), track.max);
+    for (r, dir, n) in [(up, -1.0f32, "up"), (dn, 1.0, "dn")] {
+        let re = ui.interact(r, id.with(n), Sense::click_and_drag());
+        if max > 0.0 && re.hovered() {
+            painter.rect_filled(r, 0.0, if re.is_pointer_button_down_on() { down } else { th });
+        }
+        // tahan untuk terus menggulir
+        if max > 0.0 && re.is_pointer_button_down_on() {
+            off += dir * line * ui.input(|i| if i.pointer.primary_pressed() { 3.0 } else { i.stable_dt.min(0.05) * 30.0 });
+            ui.ctx().request_repaint();
+        }
+        let c = r.center();
+        let t = if max > 0.0 { p.fg } else { p.muted.gamma_multiply(0.5) };
+        painter.add(egui::Shape::convex_polygon(vec![c + vec2(-4.0, -dir * 2.0), c + vec2(4.0, -dir * 2.0), c + vec2(0.0, dir * 2.5)], t, Stroke::NONE));
+    }
+    let lane = Rect::from_min_max(Pos2::new(track.left(), up.bottom()), Pos2::new(track.right(), dn.top()));
+    if max > 0.0 && lane.height() > 30.0 {
+        let h = (view / content * lane.height()).clamp(24.0, lane.height());
+        let span = (lane.height() - h).max(1.0);
+        let re = ui.interact(lane, id.with("lane"), Sense::click_and_drag());
+        let thumb = |o: f32| Rect::from_min_size(Pos2::new(lane.left(), lane.top() + o / max * span), vec2(lane.width(), h));
+        let grab = id.with("grab");
+        if re.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+            if let Some(q) = re.interact_pointer_pos() {
+                let t = thumb(off);
+                if t.y_range().contains(q.y) {
+                    ui.data_mut(|d| d.insert_temp(grab, q.y - t.top()));
+                } else {
+                    // klik lintasan = satu halaman
+                    off += if q.y < t.top() { -view * 0.9 } else { view * 0.9 };
+                }
+            }
+        }
+        if let (Some(g), Some(q), true) = (ui.data(|d| d.get_temp::<f32>(grab)), ui.input(|i| i.pointer.interact_pos()), ui.input(|i| i.pointer.primary_down())) {
+            off = ((q.y - g - lane.top()) / span).clamp(0.0, 1.0) * max;
+        } else {
+            ui.data_mut(|d| d.remove::<f32>(grab));
+        }
+        off = off.clamp(0.0, max);
+        let held = ui.data(|d| d.get_temp::<f32>(grab)).is_some();
+        painter.rect_filled(thumb(off).shrink2(vec2(1.0, 0.0)), 0.0, if held { down } else if re.hovered() { hot } else { th });
+    }
+    *offset = off.clamp(0.0, max);
+    (*offset - before).abs() > 0.01
+}
+
 pub const GUTTER: f32 = 26.0;
 
 /// Butir menu: kolom centang, teks, pintasan rata kanan.

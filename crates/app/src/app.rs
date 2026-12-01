@@ -57,6 +57,8 @@ pub enum Cmd {
     CodeBlock,
     Table,
     FormatTable,
+    /// 0 baris bawah, 1 hapus baris, 2 kolom kanan, 3 hapus kolom
+    TableOp(u8),
     Rule,
     Alert(usize),
     Details,
@@ -126,6 +128,10 @@ pub fn commands() -> Vec<(Cmd, &'static str, Option<KeyboardShortcut>)> {
         (CodeBlock, "Code block", cs(Key::K)),
         (Table, "Table…", cs(Key::T)),
         (FormatTable, "Format table", None),
+        (TableOp(0), "Insert row below", None),
+        (TableOp(1), "Delete row", None),
+        (TableOp(2), "Insert column right", None),
+        (TableOp(3), "Delete column", None),
         (Rule, "Horizontal rule", None),
         (Alert(0), "Alert: Note", None),
         (Alert(1), "Alert: Tip", None),
@@ -135,6 +141,7 @@ pub fn commands() -> Vec<(Cmd, &'static str, Option<KeyboardShortcut>)> {
         (Details, "Collapsible section (details)", None),
         (Math, "Formula", None),
         (Toc, "Table of contents (create/update)", None),
+        (Mode(store::Mode::Editor), "View: Editor (WYSIWYG)", ca(Key::Num5)),
         (Mode(store::Mode::Source), "View: Source", ca(Key::Num1)),
         (Mode(store::Mode::Split), "View: Split", ca(Key::Num2)),
         (Mode(store::Mode::Live), "View: Live (block WYSIWYG)", ca(Key::Num3)),
@@ -188,6 +195,7 @@ impl FindBar {
 pub enum Modal {
     CloseTab(u64),
     Goto(String),
+    Link(String),
     Palette(String, usize),
     Table(usize, usize),
     Rename(PathBuf, String),
@@ -296,6 +304,8 @@ pub struct App {
     pub ask_default: bool,
     uid: u64,
     theme_set: Option<bool>,
+    hwnd: Option<isize>,
+    frames: u32,
     last_poll: Instant,
     last_session: Instant,
     last_sig: u64,
@@ -312,6 +322,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, st: Store, args: Vec<PathBuf>, inst: Option<crate::instance::Instance>) -> App {
         theme::install_fonts(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx, st.dark);
         aim_core::i18n::load(&aim_core::i18n::dirs(&store::dir()), &st.lang);
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut a = App {
@@ -335,6 +346,8 @@ impl App {
             // unik lintas sesi agar berkas cadangan tidak saling menimpa
             uid: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1),
             theme_set: None,
+            hwnd: crate::titlebar::hwnd(cc),
+            frames: 0,
             last_poll: Instant::now(),
             last_session: Instant::now(),
             last_sig: 0,
@@ -535,6 +548,13 @@ impl App {
             if let Some(l) = &mut d.live {
                 l.text.push_str(t);
                 d.live_apply();
+            } else if d.mode == Mode::Editor && d.is_md() {
+                if !d.rich.active() {
+                    let e = d.buf.text().trim_end().len();
+                    d.rich_virt(e, "");
+                }
+                if t.contains("![") { d.rich_insert_md(t) } else { d.rich_paste(t) }
+                d.rich.focus = true;
             } else {
                 d.buf.insert(t, false);
                 d.ed.reveal = true;
@@ -723,6 +743,15 @@ impl App {
                 if d.mode == store::Mode::Read {
                     return;
                 }
+                if d.mode == store::Mode::Editor && d.live.is_none() {
+                    if !d.rich.active() {
+                        let e = d.buf.text().trim_end().len();
+                        d.rich_virt(e, "");
+                    }
+                    d.rich_block(f);
+                    d.rich.focus = true;
+                    return;
+                }
                 // mode langsung: jalankan pada blok aktif sebagai penyangga mini
                 if let Some(l) = &mut d.live {
                     live_mini(ctx, l, live_id(d.uid, l.seq), f);
@@ -735,7 +764,56 @@ impl App {
                 d.ed.want_focus = true;
             }
         };
+        // gaya sebaris pada mode Editor
+        if let Some(d) = self.doc().filter(|d| d.mode == store::Mode::Editor && d.live.is_none() && d.is_md()) {
+            let bit = match c {
+                Bold => Some(crate::md::BOLD),
+                Italic => Some(crate::md::ITALIC),
+                Strike => Some(crate::md::STRIKE),
+                Code => Some(crate::md::CODE),
+                _ => None,
+            };
+            if let Some(b) = bit {
+                d.rich_style(b);
+                d.rich.focus = true;
+                return;
+            }
+            match c {
+                Link => {
+                    let cur = d.rich_link_at().unwrap_or_default();
+                    if !d.rich.empty_sel() {
+                        self.modal = Some(Modal::Link(cur));
+                    } else {
+                        self.say(tr("Select the text for the link first"));
+                    }
+                    return;
+                }
+                Undo | Redo => {
+                    d.rich_undo(c == Undo);
+                    return;
+                }
+                Cut | Copy => {
+                    let t = d.rich_copy();
+                    if !t.is_empty() {
+                        ctx.copy_text(t);
+                        if c == Cut {
+                            d.rich_delete_sel();
+                        }
+                    }
+                    d.rich.focus = true;
+                    return;
+                }
+                TableOp(n) => {
+                    if !d.rich_table(n) {
+                        self.say(tr("Place the cursor inside a table"));
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match c {
+            TableOp(_) => self.say(tr("Place the cursor inside a table")),
             New => self.new_doc(),
             Open => {
                 let mut d = rfd::FileDialog::new().add_filter(tr("Markdown & text"), &["md", "markdown", "mdown", "txt", "pdf"]).add_filter(tr("All"), &["*"]);
@@ -825,7 +903,7 @@ impl App {
                     self.find.q = s;
                 }
                 if let Some(d) = self.doc() {
-                    if matches!(d.mode, store::Mode::Read | store::Mode::Live) {
+                    if matches!(d.mode, store::Mode::Read | store::Mode::Live | store::Mode::Editor) {
                         d.mode = store::Mode::Split;
                         d.live = None;
                     }
@@ -910,6 +988,7 @@ impl App {
                 if let Some(d) = self.doc() {
                     d.mode = m;
                     d.live = None;
+                    d.rich.clear();
                     d.ed.reveal = true;
                     d.sync = -1.0;
                     if m != store::Mode::Read {
@@ -1066,9 +1145,24 @@ impl App {
                     }
                 }
             }
+            Act::Object(i) => {
+                if let Some(d) = self.docs.get_mut(self.active) {
+                    d.rich.clear();
+                    d.rich.object = Some(i);
+                    d.rich.focus = true;
+                    d.rich.rev = d.buf.rev;
+                }
+            }
+            Act::Edit(usize::MAX, _) if self.docs.get(self.active).map(|d| d.mode == Mode::Editor).unwrap_or(false) => {
+                let d = &mut self.docs[self.active];
+                d.live = None;
+                let e = d.buf.text().trim_end().len();
+                d.rich_virt(e, "");
+            }
             Act::Edit(i, at) => {
                 if let Some(d) = self.docs.get_mut(self.active) {
                     if d.view.rev == d.buf.rev {
+                        d.rich.clear();
                         d.live_block(i, at);
                     }
                 }
@@ -1300,6 +1394,17 @@ impl eframe::App for App {
         if self.theme_set != Some(self.st.dark) {
             self.theme_set = Some(self.st.dark);
             theme::apply(&ctx, self.st.dark);
+            self.frames = 0;
+        }
+        // winit dapat menimpa atribut bilah judul sesaat setelah jendela muncul
+        if self.frames < 3 {
+            self.frames += 1;
+            let p = theme::pal(self.st.dark);
+            if let Some(h) = self.hwnd {
+                crate::titlebar::apply(h, self.st.dark, p.bg, p.fg);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if self.st.dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light }));
+            ctx.request_repaint();
         }
         self.poll(&ctx);
         self.win = ctx.input(|i| i.viewport().inner_rect.filter(|_| i.viewport().maximized != Some(true)).map(|r| [r.width(), r.height()])).filter(|w| w[0] > 300.0).or(self.win);
@@ -1394,6 +1499,9 @@ impl eframe::App for App {
             self.session(true);
         }
     }
+    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
+        theme::pal(self.st.dark).bg.to_normalized_gamma_f32()
+    }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.session(true);
     }
@@ -1416,7 +1524,13 @@ impl App {
         if d.mode == Mode::Read {
             d.mode = Mode::Live;
         }
-        if d.mode == Mode::Live && d.is_md() {
+        if d.mode == Mode::Editor && d.is_md() {
+            d.live = None;
+            let p = d.buf.clamp(Pos::new(line, 0));
+            let off = d.buf.byte_offset(p);
+            d.rich_goto(off);
+            d.view.jump = Some(d.view.block_at(off));
+        } else if d.mode == Mode::Live && d.is_md() {
             d.live = None;
             d.view.update(&d.buf.text(), d.buf.rev);
             let p = d.buf.clamp(Pos::new(line, 0));
@@ -1512,15 +1626,63 @@ impl App {
             if mode == Mode::Live && d.live.is_none() && d.buf.len_bytes() == 0 {
                 d.live_block(usize::MAX, None);
             }
-            let range = if mode == Mode::Live { d.live_range() } else { None };
+            let editor = mode == Mode::Editor;
+            let rid = Id::unique(("rich", d.uid));
+            if editor {
+                if d.buf.len_bytes() > 2_000_000 {
+                    // urai ulang tiap ketikan terlalu berat
+                    d.mode = Mode::Live;
+                    self.status = (tr("This file is too large for the Editor view; using Live.").into(), Instant::now());
+                }
+                if d.live.is_none() {
+                    d.view.update(&d.buf.text(), d.buf.rev);
+                    d.rich_sync();
+                    if d.buf.len_bytes() == 0 && !d.rich.active() {
+                        d.rich_virt(0, "");
+                    }
+                }
+                ui.interact(r, rid, Sense::focusable_noninteractive());
+                if std::mem::take(&mut d.rich.focus) && d.live.is_none() {
+                    ctx.memory_mut(|m| m.request_focus(rid));
+                    d.rich.blink = ctx.input(|i| i.time);
+                }
+                if ctx.memory(|m| m.has_focus(rid)) && d.live.is_none() && d.rich.active() {
+                    ctx.memory_mut(|m| m.set_focus_lock_filter(rid, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false }));
+                    // menu garis miring
+                    if let Some(c) = slash_rich(ui, d, r) {
+                        cmds.push(c);
+                    }
+                    if let Some(i) = d.rich_input(ui) {
+                        paste = Some(i);
+                    }
+                }
+                if !ctx.input(|i| i.pointer.primary_down()) {
+                    d.rich.dragging = false;
+                }
+            }
+            let range = if mode == Mode::Live || editor && d.live.is_some() { d.live_range() } else if let Some(v) = d.rich.virt.as_ref().filter(|_| editor) {
+                let i = d.view.tree.blocks.partition_point(|b| b.src.start < v.off.max(1) && b.src.start < v.off);
+                Some(i..i)
+            } else {
+                None
+            };
             let (dir, root) = (d.dir(ws.as_deref()), d.root(ws.as_deref()));
-            let mut cx = Ctx { images: &mut self.images, dark, size: size + 1.0, doc_dir: dir, root, live: mode == Mode::Live, acts: vec![], caret: None };
+            let focused = ctx.memory(|m| m.has_focus(rid));
+            let src = if editor { d.buf.text() } else { String::new() };
+            let rich_st = std::mem::take(&mut d.rich);
+            let mut cx = Ctx { images: &mut self.images, dark, size: size + 1.0, doc_dir: dir, root, live: mode == Mode::Live, acts: vec![], caret: None, rich: editor.then(|| crate::preview::RichCx { st: &rich_st, focused, geoms: vec![], evs: vec![], revealed: false }), src };
             let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("prev", d.uid)));
             let mut ev = LiveEv::default();
             {
                 let Doc { view, live, uid, .. } = d;
                 let mut draw;
+                let mut vdraw;
                 let edit: Option<(std::ops::Range<usize>, &mut dyn FnMut(&mut egui::Ui))> = match (range.clone(), live) {
+                    (Some(r), None) if rich_st.virt.is_some() => {
+                        let st = &rich_st;
+                        vdraw = move |ui: &mut egui::Ui| virt_ui(ui, st, size + 1.0, dark, focused);
+                        Some((r, &mut vdraw))
+                    }
                     (Some(r), Some(l)) => {
                         let id = live_id(*uid, l.seq);
                         let evr = &mut ev;
@@ -1532,6 +1694,32 @@ impl App {
                 view.ui(&mut c, &mut cx, Id::unique(("pv", *uid)), edit);
             }
             acts = cx.acts;
+            let rich_out = cx.rich.map(|r| (r.geoms, r.evs, r.revealed));
+            d.rich = rich_st;
+            if let Some((g, evs, revealed)) = rich_out {
+                d.rich.geoms = g;
+                if revealed || d.rich.virt.is_some() {
+                    d.rich.reveal = false;
+                }
+                let n = evs.len();
+                for e in evs {
+                    d.rich_event(e);
+                }
+                if n > 0 {
+                    ctx.request_repaint();
+                }
+                // kursor di luar layar: gulir ke bloknya
+                if std::mem::take(&mut d.rich.reveal) {
+                    if let Some(s) = d.rich.leaf {
+                        if !d.rich.geoms.iter().any(|k| k.start == s) {
+                            d.view.jump = Some(d.view.block_at(s));
+                        } else {
+                            d.rich.reveal = true;
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            }
             if ev.changed {
                 if ev.step {
                     d.buf.break_group();
@@ -1596,6 +1784,99 @@ impl App {
             self.run(c, &ctx);
         }
     }
+}
+
+/// Baris kosong sementara pada mode Editor.
+fn virt_ui(ui: &mut egui::Ui, st: &crate::rich::Rich, size: f32, dark: bool, focused: bool) {
+    let p = theme::pal(dark);
+    let Some(v) = &st.virt else { return };
+    let h = v.pre.chars().take_while(|c| *c == '#').count();
+    let k = if h > 0 { [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][(h - 1).min(5)] } else { 1.0 };
+    let mark = match v.pre.trim() {
+        "" => String::new(),
+        "-" => "•  ".into(),
+        "- [ ]" => "☐  ".into(),
+        "- [x]" => "☑  ".into(),
+        ">" => "┃ ".into(),
+        s if s.starts_with('#') => String::new(),
+        s => format!("{s}  "),
+    };
+    let (j, lens) = crate::rich::job(&st.cells, p, size * k, h > 0, p.fg);
+    let g = ui.painter().layout_job(j);
+    let m = ui.painter().layout_no_wrap(mark.clone(), egui::FontId::proportional(size * k), p.muted);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size * k * 1.5), Sense::hover());
+    let x = rect.left() + m.size().x;
+    ui.painter().galley(egui::pos2(rect.left(), rect.center().y - m.size().y / 2.0), m, p.muted);
+    if st.cells.is_empty() {
+        ui.painter().text(egui::pos2(x + 3.0, rect.center().y), egui::Align2::LEFT_CENTER, tr("Type, or / for blocks"), egui::FontId::proportional(size * k), p.muted.gamma_multiply(0.7));
+    }
+    let disp: usize = lens.iter().take(st.caret).sum();
+    let c = g.pos_from_cursor(egui::text::CCursor::new(disp));
+    ui.painter().galley(egui::pos2(x, rect.top()), g, p.fg);
+    if focused {
+        let t = ui.input(|i| i.time) - st.blink;
+        if t % 1.06 < 0.53 {
+            ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x + c.left(), rect.top() + 2.0), vec2(1.6, rect.height() - 4.0)), 0.0, p.fg);
+        }
+        ui.ctx().request_repaint_after_secs((0.53 - (t % 0.53)) as f32 + 0.01);
+    }
+    if st.reveal {
+        ui.scroll_to_rect(rect.expand(24.0), None);
+    }
+}
+
+const SLASH: [(Cmd, &str); 15] = [
+    (Cmd::H(1), "Heading 1"),
+    (Cmd::H(2), "Heading 2"),
+    (Cmd::H(3), "Heading 3"),
+    (Cmd::Bullet, "Bullet list"),
+    (Cmd::Number, "Numbered list"),
+    (Cmd::Task, "Task list"),
+    (Cmd::Quote, "Quote"),
+    (Cmd::CodeBlock, "Code block"),
+    (Cmd::Table, "Table"),
+    (Cmd::Image, "Image"),
+    (Cmd::Rule, "Horizontal rule"),
+    (Cmd::Alert(0), "Alert Note"),
+    (Cmd::Alert(3), "Alert Warning"),
+    (Cmd::Details, "Collapsible section"),
+    (Cmd::Math, "Formula"),
+];
+
+/// Menu "/" pada mode Editor: ketik untuk menyaring, Enter memilih yang pertama.
+fn slash_rich(ui: &egui::Ui, d: &mut Doc, r: egui::Rect) -> Option<Cmd> {
+    let t: String = d.rich.cells.iter().map(|c| if let crate::rich::G::C(k) = c.g { k } else { ' ' }).collect();
+    let q = t.strip_prefix('/')?.to_lowercase();
+    if q.contains(['/', '\n']) || q.len() > 20 || d.rich.object.is_some() {
+        return None;
+    }
+    let list: Vec<_> = SLASH.iter().filter(|x| tr(x.1).to_lowercase().contains(&q) || x.1.to_lowercase().contains(&q)).collect();
+    if list.is_empty() {
+        return None;
+    }
+    if ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+        d.rich_clear_slash();
+        return Some(list[0].0);
+    }
+    let p = *theme::pal(ui.visuals().extreme_bg_color.r() < 128);
+    let at = d.rich.leaf.and_then(|s| d.rich.geoms.iter().find(|g| g.start == s)).map(|g| g.rect.left_bottom()).unwrap_or(r.left_top() + vec2(80.0, 120.0));
+    let at = if d.rich.virt.is_some() { d.rich.geoms.last().map(|g| g.rect.left_bottom() + vec2(0.0, 40.0)).unwrap_or(at) } else { at };
+    let at = egui::pos2(at.x, at.y.min(r.bottom() - 120.0));
+    let mut hit = None;
+    egui::Area::new(Id::unique("slash")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ui.ctx(), |ui| {
+        egui::Frame::menu(ui.style()).show(ui, |ui| {
+            crate::ui::popup_style(ui);
+            for x in &list {
+                if crate::ui::item(ui, &p, None, tr(x.1), "", true) {
+                    hit = Some(x.0);
+                }
+            }
+        });
+    });
+    hit.map(|c| {
+        d.rich_clear_slash();
+        c
+    })
 }
 
 #[derive(Default)]
@@ -1713,24 +1994,7 @@ fn live_ui(ui: &mut egui::Ui, l: &mut Live, id: Id, size: f32, dark: bool, ev: &
         let q = q.to_lowercase();
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_width(260.0);
-            let list = [
-                (Cmd::H(1), tr("Heading 1")),
-                (Cmd::H(2), tr("Heading 2")),
-                (Cmd::H(3), tr("Heading 3")),
-                (Cmd::Bullet, tr("Bullet list")),
-                (Cmd::Number, tr("Numbered list")),
-                (Cmd::Task, tr("Task list")),
-                (Cmd::Quote, tr("Quote")),
-                (Cmd::CodeBlock, tr("Code block")),
-                (Cmd::Table, tr("Table")),
-                (Cmd::Image, tr("Image")),
-                (Cmd::Rule, tr("Horizontal rule")),
-                (Cmd::Alert(0), "Alert Note"),
-                (Cmd::Alert(3), "Alert Warning"),
-                (Cmd::Details, tr("Collapsible section")),
-                (Cmd::Math, tr("Formula")),
-            ];
-            for (c, t) in list {
+            for (c, t) in SLASH.map(|x| (x.0, tr(x.1))) {
                 if t.to_lowercase().contains(&q) {
                     // tekan tetikus, bukan lepas: fokus editor hilang lebih dulu
                     let r = ui.selectable_label(false, t);
