@@ -1,6 +1,6 @@
 [package]
 name = "allinmarkdown"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["Pandu Studio"]
 
@@ -9,6 +9,7 @@ name = "AllInMarkdown"
 path = "src/main.rs"
 
 [dependencies]
+egui_system_font_provider = "0.37"
 raw-window-handle = "0.6"
 aim-core = { path = "../core" }
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }

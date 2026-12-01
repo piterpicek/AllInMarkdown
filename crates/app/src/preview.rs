@@ -237,7 +237,7 @@ fn job(tree: &Tree, v: &[Inl], cx: &Ctx, size: f32, bold: bool, color: Color32) 
                 let b = bold || st & md::BOLD != 0;
                 let small = st & (md::SUB | md::SUP) != 0;
                 let sz = size * if code { 0.88 } else if small { 0.75 } else { 1.0 };
-                let fam = if code { if b { theme::mono_bold() } else { egui::FontFamily::Monospace } } else { theme::fam(b, st & md::ITALIC != 0) };
+                let fam = if code { if b { theme::mono_bold() } else { egui::FontFamily::Monospace } } else { theme::rfam(b, st & md::ITALIC != 0) };
                 let col = if link.is_some() { p.link } else { color };
                 let mut f = TextFormat { font_id: egui::FontId::new(sz, fam), color: col, line_height: Some(size * 1.5), valign: Align::Center, ..Default::default() };
                 if st & md::SUP != 0 {
@@ -264,7 +264,7 @@ fn job(tree: &Tree, v: &[Inl], cx: &Ctx, size: f32, bold: bool, color: Color32) 
                 n += k;
             }
             Inl::Br => {
-                j.append("\n", 0.0, TextFormat { font_id: egui::FontId::new(size, theme::fam(false, false)), color, line_height: Some(size * 1.5), ..Default::default() });
+                j.append("\n", 0.0, TextFormat { font_id: egui::FontId::new(size, theme::rfam(false, false)), color, line_height: Some(size * 1.5), ..Default::default() });
                 n += 1;
             }
             Inl::Img { .. } => {}
@@ -552,7 +552,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, b: &Block, det: &mut HashMap<us
         }
         Kind::Math(m) => {
             let m = md::math(m);
-            let j = LayoutJob::single_section(m, TextFormat { font_id: egui::FontId::new(sz * 1.1, theme::fam(false, true)), color: p.fg, ..Default::default() });
+            let j = LayoutJob::single_section(m, TextFormat { font_id: egui::FontId::new(sz * 1.1, theme::rfam(false, true)), color: p.fg, ..Default::default() });
             label(ui, cx, tree, j, &[], Al::Center);
             ui.add_space(gap);
         }
@@ -573,7 +573,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, b: &Block, det: &mut HashMap<us
                     ui.set_width(ui.available_width());
                     if !title.is_empty() {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(title).color(col).family(theme::fam(true, false)).size(sz));
+                        ui.label(RichText::new(title).color(col).family(theme::rfam(true, false)).size(sz));
                         ui.add_space(6.0);
                     }
                     for (i, k) in v.iter().enumerate() {
@@ -661,7 +661,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, b: &Block, det: &mut HashMap<us
 fn list(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, start: Option<u64>, tight: bool, items: &[Item], det: &mut HashMap<usize, bool>, depth: usize) {
     let p = theme::pal(cx.dark);
     let sz = cx.size;
-    let font = egui::FontId::new(sz, theme::fam(false, false));
+    let font = egui::FontId::new(sz, theme::rfam(false, false));
     for (i, it) in items.iter().enumerate() {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -765,7 +765,7 @@ fn code_block(ui: &mut Ui, cx: &mut Ctx, lang: &str, c: &str, inner: Option<&std
         }
     }
     if !lang.is_empty() && !ui.rect_contains_pointer(rect) {
-        ui.painter().text(egui::pos2(rect.right() - 10.0, rect.top() + 6.0), egui::Align2::RIGHT_TOP, lang, egui::FontId::new(10.0, theme::fam(false, false)), p.muted);
+        ui.painter().text(egui::pos2(rect.right() - 10.0, rect.top() + 6.0), egui::Align2::RIGHT_TOP, lang, egui::FontId::new(10.0, theme::rfam(false, false)), p.muted);
     }
 }
 

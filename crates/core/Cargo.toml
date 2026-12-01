@@ -1,6 +1,6 @@
 [package]
 name = "aim-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["Pandu Studio"]
 
@@ -12,6 +12,7 @@ name = "allinmd-cli"
 path = "src/bin/cli.rs"
 
 [dependencies]
+chardetng = "1.0.0"
 encoding_rs = "0.8.44"
 hayro-ccitt = "0.5.0"
 hayro-jbig2 = "0.4.0"

@@ -47,6 +47,8 @@ pub struct Doc {
     pub stats: (u64, usize, usize),
     pub sync: f32,
     pub read_only: bool,
+    /// bahasa pilihan pengguna; None = dari ekstensi
+    pub lang: Option<&'static crate::lang::Lang>,
     seq: u64,
     pub rich: crate::rich::Rich,
 }
@@ -121,6 +123,7 @@ impl Doc {
             stats: (0, 0, 0),
             sync: -1.0,
             read_only: false,
+            lang: None,
             seq: 0,
             rich: Default::default(),
         }
@@ -131,7 +134,7 @@ impl Doc {
             return Err(io::Error::other(tr("the file is larger than 200 MB")));
         }
         let b = std::fs::read(p)?;
-        if !b.starts_with(&[0xFF, 0xFE]) && !b.starts_with(&[0xFE, 0xFF]) && b.iter().take(8000).any(|c| *c == 0) {
+        if textfile::is_binary(&b) {
             return Err(io::Error::other(tr("not a text file")));
         }
         let (text, enc) = textfile::decode(&b);
@@ -145,8 +148,14 @@ impl Doc {
         d.mtime = mtime(p);
         Ok(d)
     }
+    pub fn lang(&self) -> Option<&'static crate::lang::Lang> {
+        self.lang.or_else(|| match &self.path {
+            Some(p) => crate::lang::by_path(p),
+            None => crate::lang::by_id("md"),
+        })
+    }
     pub fn is_md(&self) -> bool {
-        self.path.as_deref().map(assets::is_markdown).unwrap_or(true)
+        self.lang().map(|l| l.id == "md").unwrap_or(false)
     }
     pub fn save(&mut self) -> io::Result<()> {
         let Some(p) = self.path.clone() else { return Err(io::Error::other(tr("it has no name yet"))) };
@@ -167,6 +176,20 @@ impl Doc {
         self.buf.mark_saved();
         self.mtime = mtime(&p);
         self.conflict = false;
+        Ok(())
+    }
+    /// Baca ulang dari disk memakai encoding pilihan.
+    pub fn reopen_as(&mut self, e: Enc) -> io::Result<()> {
+        let Some(p) = self.path.clone() else { return Err(io::Error::other(tr("it has no name yet"))) };
+        let b = std::fs::read(&p)?;
+        let (t, eol) = textfile::normalize_eol(textfile::decode_as(&b, e));
+        self.enc = e;
+        self.eol = eol;
+        self.live = None;
+        self.rich.clear();
+        self.buf.set_text(&t);
+        self.buf.mark_saved();
+        self.mtime = mtime(&p);
         Ok(())
     }
     /// Periksa perubahan di disk; true bila isi dimuat ulang.

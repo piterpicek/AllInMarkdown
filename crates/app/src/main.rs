@@ -7,9 +7,12 @@ mod doc;
 #[cfg(any(debug_assertions, feature = "drive"))]
 mod drive;
 mod editor;
+mod fallback;
+mod fonts;
 mod hl;
 mod images;
 mod instance;
+mod lang;
 mod md;
 mod ops;
 mod panels;

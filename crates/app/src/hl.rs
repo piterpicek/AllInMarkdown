@@ -217,6 +217,57 @@ fn inline(l: &str, from: usize, base: St, p: &Pal, v: &mut Vec<(usize, usize, St
 
 const KW: &str = " fn let mut pub use mod struct enum impl trait match if else for while loop return break continue in as const static async await move ref self Self super crate type where unsafe dyn def class import from pass raise try except finally with lambda yield not and or is None True False function var new this throw catch switch case default do typeof instanceof export extends interface public private protected void int float double bool char string long short unsigned package func go defer chan map range nil true false null undefined echo fi then done elif local end begin select insert update delete where join on group order by create table into values set drop alter primary key namespace using override virtual abstract sealed readonly goto sizeof typedef include define ";
 
+/// Baris kode dalam editor, sadar komentar blok.
+pub fn code_line(line: &str, l: &crate::lang::Lang, state: u8, p: &Pal) -> Vec<(usize, usize, St)> {
+    let st = |c: Color32| St { color: c, bold: c == p.keyword, strike: false, bg: false };
+    let mut out = Vec::new();
+    let (mut i, mut inside) = (0, state == 5);
+    let Some((a, z)) = l.block else {
+        return code(line, l.id, p).into_iter().map(|x| (x.0, x.1, st(x.2))).collect();
+    };
+    loop {
+        if inside {
+            match line[i..].find(z) {
+                Some(k) => {
+                    out.push((i, i + k + z.len(), st(p.comment)));
+                    i += k + z.len();
+                    inside = false;
+                }
+                None => {
+                    out.push((i, line.len(), st(p.comment)));
+                    break;
+                }
+            }
+        } else {
+            let k = line[i..].find(a).filter(|k| {
+                let pre = &line[i..i + k];
+                !(!l.line.is_empty() && pre.contains(l.line)) && pre.matches('"').count() % 2 == 0
+            });
+            let end = k.map(|k| i + k).unwrap_or(line.len());
+            out.extend(code(&line[i..end], l.id, p).into_iter().map(|x| (x.0 + i, x.1 + i, st(x.2))));
+            match k {
+                Some(_) => {
+                    i = end;
+                    // buka komentar: cari penutup setelah pembukanya
+                    match line[i + a.len()..].find(z) {
+                        Some(q) => {
+                            let e = i + a.len() + q + z.len();
+                            out.push((i, e, st(p.comment)));
+                            i = e;
+                        }
+                        None => {
+                            out.push((i, line.len(), st(p.comment)));
+                            break;
+                        }
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+    out
+}
+
 /// Penyorotan kode generik untuk blok berpagar.
 pub fn code(line: &str, lang: &str, p: &Pal) -> Vec<(usize, usize, Color32)> {
     let l = lang.to_lowercase();
@@ -319,6 +370,12 @@ mod tests {
             }
         }
         for l in ["let s = \"é\\\"x\"; // k", "fn a<'b>(x: &'b str)", "x = 'abc", "\"tak tutup\\"] {
+            for g in crate::lang::LANGS {
+                for st in [0, 5] {
+                    let v = code_line(l, g, st, &LIGHT);
+                    assert_eq!(v.iter().map(|x| x.1 - x.0).sum::<usize>(), l.len(), "{l} {}", g.id);
+                }
+            }
             for g in ["rust", "py", "sql", "html", "diff", ""] {
                 let v = code(l, g, &LIGHT);
                 assert_eq!(v.iter().map(|x| x.1 - x.0).sum::<usize>(), l.len());

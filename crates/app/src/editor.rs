@@ -10,6 +10,8 @@ pub struct Opts {
     pub numbers: bool,
     pub whitespace: bool,
     pub markdown: bool,
+    pub lang: Option<&'static crate::lang::Lang>,
+    pub guides: bool,
     pub dark: bool,
     pub read_only: bool,
 }
@@ -30,7 +32,7 @@ pub struct Editor {
     pub center: bool,
     pub want_focus: bool,
     goal: Option<usize>,
-    states: (u64, bool, Vec<u8>),
+    states: (u64, &'static str, Vec<u8>),
     maxcol: (u64, usize),
     preedit: String,
     drag: Option<(Pos, Pos)>,
@@ -39,6 +41,10 @@ pub struct Editor {
     page: usize,
     bar_drag: Option<f32>,
     pub hits: Vec<(Pos, Pos)>,
+    /// pelengkap kata: (awal kata, pilihan, indeks)
+    pub comp: Option<(Pos, Vec<String>, usize)>,
+    col_from: Option<(usize, usize)>,
+    col_to: Option<(usize, usize)>,
     /// baris visual paling atas yang terlihat -> baris logis (pecahan)
     pub top_line: f32,
     pub row_h: f32,
@@ -87,6 +93,29 @@ fn byte_at(l: &str, r: Range<usize>, col: usize) -> usize {
         x += w;
     }
     r.end
+}
+
+/// Seleksi kotak dari (baris, kolom visual) ke (baris, kolom visual).
+pub fn column_select(b: &mut Buffer, from: (usize, usize), to: (usize, usize)) {
+    let (l0, l1) = (from.0.min(to.0), from.0.max(to.0).min(b.lines.len() - 1));
+    let mut v: Vec<Sel> = Vec::new();
+    for line in l0..=l1 {
+        let l = &b.lines[line];
+        let at = |c: usize| Pos::new(line, byte_at(l, 0..l.len(), c));
+        let s = Sel { anchor: at(from.1), cur: at(to.1) };
+        // baris yang lebih pendek dari kotak dilewati kecuali kotaknya tanpa lebar
+        if from.1 != to.1 && s.is_empty() && vcol(l, 0, l.len()) <= from.1.min(to.1) && l1 > l0 && line != to.0 {
+            continue;
+        }
+        v.push(s);
+    }
+    if to.0 < from.0 {
+        v.reverse();
+    }
+    if let Some(l) = v.pop() {
+        b.sel = l;
+    }
+    b.multi = v;
 }
 
 /// (indeks sub-baris, rentang byte) untuk posisi.
@@ -189,6 +218,18 @@ impl Editor {
         RowGalley { galley: ui.painter().layout_job(job), map, x0 }
     }
 
+    fn restate(&mut self, b: &Buffer, o: &Opts) {
+        let key = if o.markdown { "md" } else { o.lang.map(|l| l.id).unwrap_or("") };
+        if self.states.0 != b.rev || self.states.1 != key || self.states.2.len() != b.lines.len() {
+            let v = match o.lang {
+                _ if o.markdown => hl::states(&b.lines, true),
+                Some(l) => crate::lang::states(&b.lines, l),
+                None => vec![0; b.lines.len()],
+            };
+            self.states = (b.rev, key, v);
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, b: &mut Buffer, o: &Opts) -> Out {
         let mut out = Out::default();
         let p = theme::pal(o.dark);
@@ -217,9 +258,7 @@ impl Editor {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bg);
 
-        if self.states.0 != b.rev || self.states.1 != o.markdown || self.states.2.len() != b.lines.len() {
-            self.states = (b.rev, o.markdown, hl::states(&b.lines, o.markdown));
-        }
+        self.restate(b, o);
 
         // ---- papan ketik
         if focus {
@@ -235,9 +274,7 @@ impl Editor {
                 self.blink = ui.input(|i| i.time);
             }
         }
-        if self.states.0 != b.rev {
-            self.states = (b.rev, o.markdown, hl::states(&b.lines, o.markdown));
-        }
+        self.restate(b, o);
 
         // ---- gulir
         let total = b.total_rows();
@@ -305,7 +342,7 @@ impl Editor {
             let l = &b.lines[line];
             let w = wrap_line(l, wrap);
             let long = l.len() > 20_000;
-            let spans = if o.markdown && !long { hl::markdown(l, self.states.2[line], p) } else { vec![(0, l.len(), hl::St { color: p.fg, bold: false, strike: false, bg: false })] };
+            let spans = if o.markdown && !long { hl::markdown(l, self.states.2[line], p) } else if let (Some(g), false) = (o.lang, long) { hl::code_line(l, g, self.states.2[line], p) } else { vec![(0, l.len(), hl::St { color: p.fg, bold: false, strike: false, bg: false })] };
             for (k, a) in w.iter().enumerate() {
                 if line == l0 && k < s0 {
                     continue;
@@ -347,15 +384,32 @@ impl Editor {
                         b.sel = Sel { anchor: a, cur: e };
                         self.drag = Some((a, e));
                         self.drag_mode = 2;
+                    } else if ui.input(|i| i.modifiers.alt) {
+                        let l = &b.lines[pos.line];
+                        self.col_from = Some((pos.line, vcol(l, 0, pos.col)));
+                        b.multi.clear();
+                        b.sel = Sel::at(pos);
+                        self.drag = Some((pos, pos));
+                        self.drag_mode = 3;
+                    } else if ui.input(|i| i.modifiers.command) {
+                        // tambah kursor
+                        let old = b.sel;
+                        b.multi.push(old);
+                        b.sel = Sel::at(pos);
+                        self.drag = Some((pos, pos));
+                        self.drag_mode = 0;
                     } else if ui.input(|i| i.modifiers.shift) {
+                        b.multi.clear();
                         b.sel.cur = pos;
                         self.drag = Some((b.sel.anchor, b.sel.anchor));
                         self.drag_mode = 0;
                     } else {
+                        b.multi.clear();
                         b.sel = Sel::at(pos);
                         self.drag = Some((pos, pos));
                         self.drag_mode = 0;
                     }
+                    self.comp = None;
                     self.goal = None;
                     self.blink = ui.input(|i| i.time);
                 }
@@ -368,7 +422,10 @@ impl Editor {
                     b.sel = Sel { anchor: a, cur: e };
                 } else if let (Some((a, e)), true) = (self.drag, resp.dragged_by(egui::PointerButton::Primary)) {
                     let pos = at;
-                    if self.drag_mode == 2 {
+                    if let (3, Some(from)) = (self.drag_mode, self.col_from) {
+                        let to = (pos.line, ((q.x - ox) / cell).max(0.0).round() as usize);
+                        column_select(b, from, to);
+                    } else if self.drag_mode == 2 {
                         b.sel = if pos.line >= a.line { Sel { anchor: a, cur: if pos.line + 1 < b.lines.len() { Pos::new(pos.line + 1, 0) } else { b.end() } } } else { Sel { anchor: e, cur: Pos::new(pos.line, 0) } };
                     } else {
                         b.sel.cur = pos;
@@ -401,6 +458,15 @@ impl Editor {
 
         // ---- gambar
         let (sa, se) = b.sel.range();
+        // kata yang sama dengan seleksi ikut ditandai
+        let same: Vec<String> = if !b.sel.is_empty() && sa.line == se.line {
+            let t = b.selected();
+            if t.len() > 1 && t.len() < 80 && !t.trim().is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_') { vec![t] } else { vec![] }
+        } else {
+            vec![]
+        };
+        let pair = if b.sel.is_empty() && focus { ops::brace(b) } else { None };
+
         let tp = painter.with_clip_rect(Rect::from_min_max(Pos2::new(body.left(), rect.top()), body.max));
         for v in &vis {
             let rr = Rect::from_min_size(Pos2::new(body.left(), v.y), vec2(body.width(), rh));
@@ -412,10 +478,42 @@ impl Editor {
             for h in self.hits[i..].iter().take_while(|h| h.0 < Pos::new(v.line, v.r.end + 1)) {
                 self.mark(&tp, b, v.line, &v.r, v.last, &v.g, h.0, h.1, ox, v.y, rh, cell, p.find);
             }
+            if o.guides {
+                let l = &b.lines[v.line];
+                let ind = vcol(l, 0, ops::indent_of(l));
+                for k in (TAB..ind).step_by(TAB) {
+                    tp.vline(ox + k as f32 * cell, v.y..=v.y + rh, Stroke::new(1.0, p.border.gamma_multiply(0.7)));
+                }
+            }
+            for w in &same {
+                let l = &b.lines[v.line][v.r.clone()];
+                for (i, _) in l.match_indices(w.as_str()) {
+                    let a = Pos::new(v.line, v.r.start + i);
+                    let z = Pos::new(v.line, a.col + w.len());
+                    if (a, z) != (sa, se) {
+                        self.mark(&tp, b, v.line, &v.r, v.last, &v.g, a, z, ox, v.y, rh, cell, p.tip.gamma_multiply(0.22));
+                    }
+                }
+            }
+            for m in b.multi.iter().filter(|m| !m.is_empty()) {
+                let (x, y) = m.range();
+                self.mark(&tp, b, v.line, &v.r, v.last, &v.g, x, y, ox, v.y, rh, cell, p.sel);
+            }
             if !b.sel.is_empty() {
                 self.mark(&tp, b, v.line, &v.r, v.last, &v.g, sa, se, ox, v.y, rh, cell, p.sel);
             }
+            if let Some((x, y)) = pair {
+                for q in [x, y] {
+                    if q.line == v.line && q.col >= v.r.start && q.col < v.r.end {
+                        let z = Pos::new(q.line, q.col + 1);
+                        self.mark(&tp, b, v.line, &v.r, v.last, &v.g, q, z, ox, v.y, rh, cell, p.find.gamma_multiply(0.8));
+                    }
+                }
+            }
             tp.galley(Pos2::new(ox + v.g.x0, v.y), v.g.galley.clone(), p.fg);
+            if v.r.start == 0 && b.marks.contains(&v.line) {
+                painter.circle_filled(Pos2::new(rect.left() + 6.0, v.y + rh / 2.0), 4.5, p.link);
+            }
             if o.numbers && v.r.start == 0 {
                 let cur = v.line == b.sel.cur.line;
                 painter.text(Pos2::new(body.left() - cell, v.y), egui::Align2::RIGHT_TOP, v.line + 1, theme::mono(o.size * 0.92), if cur { p.fg } else { p.muted });
@@ -442,6 +540,14 @@ impl Editor {
                 if t % 1.06 < 0.53 {
                     tp.rect_filled(cr, 0.0, p.fg);
                 }
+                if t % 1.06 < 0.53 {
+                    for m in &b.multi {
+                        if let Some(k) = vis.iter().find(|k| k.line == m.cur.line && m.cur.col >= k.r.start && (m.cur.col < k.r.end || k.last && m.cur.col <= k.r.end)) {
+                            tp.rect_filled(Rect::from_min_size(Pos2::new(ox + k.g.x(m.cur.col), k.y), vec2(1.5, rh)), 0.0, p.fg);
+                        }
+                    }
+                }
+                self.comp_ui(ui, b, cr.left_bottom(), p);
                 let wait = 0.53 - (t % 0.53);
                 ui.ctx().request_repaint_after_secs(wait as f32 + 0.01);
                 ui.output_mut(|o| {
@@ -474,6 +580,36 @@ impl Editor {
         out
     }
 
+    /// Daftar pelengkap kata.
+    fn comp_ui(&mut self, ui: &egui::Ui, b: &mut Buffer, at: Pos2, p: &theme::Pal) {
+        let Some((start, list, sel)) = &self.comp else { return };
+        let mut pick = None;
+        egui::Area::new(ui.scope_id().with("comp")).order(egui::Order::Foreground).fixed_pos(at + vec2(0.0, 2.0)).constrain(true).show(ui.ctx(), |ui| {
+            egui::Frame::new().fill(p.bg).stroke(Stroke::new(1.0, p.frame)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, w) in list.iter().enumerate() {
+                    let (r, re) = ui.allocate_exact_size(vec2(220.0, 20.0), Sense::click());
+                    if i == *sel || re.hovered() {
+                        ui.painter().rect_filled(r, 0.0, p.menu_hl);
+                    }
+                    ui.painter().text(r.left_center() + vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, w, theme::mono(13.0), p.fg);
+                    if re.is_pointer_button_down_on() {
+                        pick = Some(w.clone());
+                    }
+                }
+            });
+        });
+        if let Some(w) = pick {
+            let s = *start;
+            self.accept(b, s, &w);
+        }
+    }
+    fn accept(&mut self, b: &mut Buffer, start: Pos, w: &str) {
+        b.sel = Sel { anchor: start, cur: b.sel.cur };
+        b.insert(w, false);
+        self.comp = None;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn mark(&self, tp: &egui::Painter, _b: &Buffer, line: usize, r: &Range<usize>, last: bool, g: &RowGalley, a: Pos, e: Pos, ox: f32, y: f32, rh: f32, cell: f32, color: Color32) {
         let (rs, re) = (Pos::new(line, r.start), Pos::new(line, r.end));
@@ -504,6 +640,7 @@ impl Editor {
                         _ => None,
                     };
                     match pair {
+                        _ if !b.multi.is_empty() => b.each(true, |_, s, _| (s.range().0, s.range().1, t.clone())),
                         Some((l, r)) if !b.sel.is_empty() && b.sel.range().0.line == b.sel.range().1.line => {
                             let (a, e) = b.sel.range();
                             let s = b.selected();
@@ -520,10 +657,18 @@ impl Editor {
                 Event::Ime(egui::ImeEvent::Commit(t)) => {
                     self.preedit.clear();
                     if !o.read_only {
-                        b.insert(&t, true);
+                        b.each(true, |_, s, _| (s.range().0, s.range().1, t.clone()));
                     }
                 }
                 Event::Copy | Event::Cut => {
+                    if !b.multi.is_empty() {
+                        let v: Vec<String> = b.sels().iter().map(|s| b.slice(s.range().0, s.range().1)).collect();
+                        ui.ctx().copy_text(v.join("\n"));
+                        if matches!(ev, Event::Cut) && !o.read_only {
+                            b.each(false, |_, s, _| (s.range().0, s.range().1, String::new()));
+                        }
+                        continue;
+                    }
                     let whole = b.sel.is_empty();
                     let t = if whole { b.lines[b.sel.cur.line].clone() + "\n" } else { b.selected() };
                     ui.ctx().copy_text(t);
@@ -535,7 +680,17 @@ impl Editor {
                         }
                     }
                 }
-                Event::Paste(t) if !o.read_only => b.insert(&t.replace("\r\n", "\n").replace('\r', "\n"), false),
+                Event::Paste(t) if !o.read_only => {
+                    let t = t.replace("\r\n", "\n").replace('\r', "\n");
+                    if b.multi.is_empty() {
+                        b.insert(&t, false);
+                    } else {
+                        // satu baris per kursor bila jumlahnya cocok
+                        let parts: Vec<String> = t.trim_end_matches('\n').split('\n').map(String::from).collect();
+                        let n = b.sels().len();
+                        b.each(false, |_, s, i| (s.range().0, s.range().1, if parts.len() == n { parts[i].clone() } else { t.clone() }));
+                    }
+                }
                 Event::PasteImage(i) if !o.read_only => out.paste_image = Some(i),
                 Event::Key { key, pressed: true, modifiers: m, .. } => self.key(key, m, b, o),
                 _ => {}
@@ -546,6 +701,89 @@ impl Editor {
     fn key(&mut self, key: Key, m: egui::Modifiers, b: &mut Buffer, o: &Opts) {
         let ctrl = m.command;
         let ro = o.read_only;
+        // daftar pelengkap terbuka
+        if let Some((start, list, i)) = self.comp.take() {
+            match key {
+                Key::ArrowDown => return self.comp = Some((start, list.clone(), (i + 1) % list.len())),
+                Key::ArrowUp => return self.comp = Some((start, list.clone(), (i + list.len() - 1) % list.len())),
+                Key::Enter | Key::Tab => return self.accept(b, start, &list[i]),
+                Key::Escape => return,
+                _ => {}
+            }
+        }
+        if key == Key::Space && ctrl && !ro {
+            self.comp = ops::completions(b).map(|(p, v)| (p, v, 0));
+            return;
+        }
+        // mode kolom dengan papan ketik
+        if m.alt && m.shift && matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) {
+            let a = self.col_from.filter(|_| !b.multi.is_empty() || !b.sel.is_empty()).unwrap_or_else(|| (b.sel.cur.line, vcol(&b.lines[b.sel.cur.line], 0, b.sel.cur.col)));
+            self.col_from = Some(a);
+            let last = self.col_to.filter(|_| !b.multi.is_empty() || !b.sel.is_empty()).unwrap_or(a);
+            let t = match key {
+                Key::ArrowUp => (last.0.saturating_sub(1), last.1),
+                Key::ArrowDown => ((last.0 + 1).min(b.lines.len() - 1), last.1),
+                Key::ArrowLeft => (last.0, last.1.saturating_sub(1)),
+                _ => (last.0, last.1 + 1),
+            };
+            self.col_to = Some(t);
+            column_select(b, a, t);
+            return;
+        }
+        if !b.multi.is_empty() {
+            match key {
+                Key::Escape => {
+                    b.multi.clear();
+                    return;
+                }
+                Key::Backspace | Key::Delete if !ro => {
+                    let back = key == Key::Backspace;
+                    b.each(true, |b, s, _| {
+                        let (x, y) = s.range();
+                        if x != y {
+                            return (x, y, String::new());
+                        }
+                        let q = match (back, ctrl) {
+                            (true, true) => b.word_left(x),
+                            (true, false) => b.left(x),
+                            (false, true) => b.word_right(x),
+                            (false, false) => b.right(x),
+                        };
+                        (q.min(x), q.max(x), String::new())
+                    });
+                    return;
+                }
+                Key::Enter if !ro => {
+                    b.each(true, |b, s, _| {
+                        let l = &b.lines[s.range().0.line];
+                        let k = ops::indent_of(l).min(s.range().0.col);
+                        (s.range().0, s.range().1, format!("\n{}", &l[..k]))
+                    });
+                    return;
+                }
+                Key::Tab if !ro && !ctrl => {
+                    b.each(true, |_, s, _| (s.range().0, s.range().1, "    ".into()));
+                    return;
+                }
+                Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End if !m.alt => {
+                    b.map_sels(|b, s| {
+                        let c = s.cur;
+                        let q = match key {
+                            Key::ArrowLeft if ctrl => b.word_left(c),
+                            Key::ArrowLeft => b.left(c),
+                            Key::ArrowRight if ctrl => b.word_right(c),
+                            Key::ArrowRight => b.right(c),
+                            Key::Home => Pos::new(c.line, 0),
+                            _ => Pos::new(c.line, b.lines[c.line].len()),
+                        };
+                        Sel { anchor: if m.shift { s.anchor } else { q }, cur: q }
+                    });
+                    return;
+                }
+                Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown => b.multi.clear(),
+                _ => {}
+            }
+        }
         let wrap = b.wrap_cols();
         let mut mv = |b: &mut Buffer, p: Pos, goal: bool| {
             b.sel.cur = p;
@@ -630,9 +868,12 @@ impl Editor {
             }
             Key::A if ctrl => b.sel = Sel { anchor: Pos::default(), cur: b.end() },
             _ if ro => {}
+            Key::Enter if ctrl && m.alt => ops::blank_line(b, !m.shift),
             Key::Enter => {
-                if m.shift || ctrl || !o.markdown {
+                if m.shift || ctrl {
                     b.insert("\n", true)
+                } else if !o.markdown {
+                    ops::code_newline(b, o.lang.map(|l| l.id).unwrap_or(""))
                 } else {
                     ops::newline(b)
                 }

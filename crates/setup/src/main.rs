@@ -4,6 +4,9 @@
 //! memasang tanpa tampilan; `--uninstall [--silent] [--wipe-data]` menghapus.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod install;
+#[path = "../../app/src/fonts.rs"]
+#[allow(dead_code)]
+mod fonts;
 #[path = "../../app/src/theme.rs"]
 #[allow(dead_code)]
 mod theme;
@@ -127,7 +130,7 @@ fn main() -> eframe::Result {
     };
     let w = Wizard { dir: plan.dir.display().to_string(), upgrade: upgrade.is_some(), plan, page: Page::Options, uninstall, wipe: false, launch: true, err: String::new(), themed: false };
     eframe::run_native("AllInMarkdown Setup", opt, Box::new(move |cc| {
-        theme::install_fonts(&cc.egui_ctx);
+        theme::install_fonts(&cc.egui_ctx, "", "");
         Ok(Box::new(w))
     }))
 }

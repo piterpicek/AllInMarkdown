@@ -48,6 +48,9 @@ struct Group {
 pub struct Buffer {
     pub lines: Vec<String>,
     pub sel: Sel,
+    /// seleksi tambahan (multi-kursor / mode kolom)
+    pub multi: Vec<Sel>,
+    pub marks: std::collections::BTreeSet<usize>,
     /// bertambah tiap perubahan isi
     pub rev: u64,
     undo: Vec<Group>,
@@ -105,7 +108,7 @@ pub fn wrap_line(s: &str, cols: usize) -> Vec<usize> {
 impl Buffer {
     pub fn new(text: &str) -> Buffer {
         let lines: Vec<String> = text.split('\n').map(String::from).collect();
-        Buffer { rows: vec![], cum: vec![], cum_ok: false, wrap: usize::MAX, lines, sel: Sel::default(), rev: 1, undo: vec![], redo: vec![], open: None, saved: Some(0) }
+        Buffer { multi: vec![], marks: Default::default(), rows: vec![], cum: vec![], cum_ok: false, wrap: usize::MAX, lines, sel: Sel::default(), rev: 1, undo: vec![], redo: vec![], open: None, saved: Some(0) }
     }
     pub fn text(&self) -> String {
         self.lines.join("\n")
@@ -193,6 +196,11 @@ impl Buffer {
                 self.rows.splice(a.line..=b.line, r);
                 self.cum_ok = false;
             }
+            // bookmark mengikuti barisnya
+            let delta = new.len() as isize - (b.line - a.line + 1) as isize;
+            if delta != 0 && !self.marks.is_empty() {
+                self.marks = self.marks.iter().filter(|m| **m <= a.line || **m > b.line).map(|m| if *m > a.line { (*m as isize + delta).max(0) as usize } else { *m }).collect();
+            }
             self.lines.splice(a.line..=b.line, new);
         }
         self.rev += 1;
@@ -255,6 +263,7 @@ impl Buffer {
         self.commit(typing);
     }
     pub fn undo(&mut self) -> bool {
+        self.multi.clear();
         let Some(g) = self.undo.pop() else { return false };
         for e in g.edits.iter().rev() {
             let end = Self::after(e.start, &e.inserted);
@@ -265,6 +274,7 @@ impl Buffer {
         true
     }
     pub fn redo(&mut self) -> bool {
+        self.multi.clear();
         let Some(g) = self.redo.pop() else { return false };
         for e in &g.edits {
             let end = Self::after(e.start, &e.removed);
@@ -303,6 +313,100 @@ impl Buffer {
         }
         self.sel = Sel { anchor: self.clamp(keep.anchor), cur: self.clamp(keep.cur) };
         self.commit(false);
+    }
+
+    // ---------------- multi-kursor
+
+    /// Semua seleksi (utama + tambahan) urut posisi, tanpa tumpang tindih.
+    pub fn sels(&self) -> Vec<Sel> {
+        let mut v: Vec<Sel> = self.multi.clone();
+        v.push(self.sel);
+        v.sort_by_key(|s| s.range());
+        v.dedup();
+        let mut o: Vec<Sel> = Vec::new();
+        for s in v {
+            match o.last() {
+                Some(l) if s.range().0 < l.range().1 => {}
+                _ => o.push(s),
+            }
+        }
+        o
+    }
+    fn set_sels(&mut self, mut v: Vec<Sel>) {
+        if let Some(l) = v.pop() {
+            self.sel = l;
+        }
+        self.multi = v;
+    }
+    /// Terapkan f(buffer, seleksi ke-i) -> (awal, akhir, teks) pada semua kursor.
+    pub fn each(&mut self, typing: bool, f: impl Fn(&Buffer, Sel, usize) -> (Pos, Pos, String)) {
+        let v = self.sels();
+        let plan: Vec<(Pos, Pos, String)> = v.iter().enumerate().map(|(i, s)| f(self, *s, i)).collect();
+        self.begin();
+        let mut out: Vec<Pos> = Vec::new();
+        // dari bawah ke atas agar posisi di atas tetap sah
+        for (a, b, t) in plan.iter().rev() {
+            let removed_lines = b.line - a.line;
+            let e = self.replace(*a, *b, t);
+            for p in out.iter_mut() {
+                // kursor di bawah bergeser
+                if p.line == b.line {
+                    *p = if e.line == b.line && removed_lines == 0 { Pos::new(p.line, p.col - (b.col - a.col) + (e.col - a.col)) } else { Pos::new(e.line + p.line - b.line, if p.line == b.line { p.col - b.col + e.col } else { p.col }) };
+                } else {
+                    p.line = p.line + (e.line - a.line) - removed_lines;
+                }
+            }
+            out.push(e);
+        }
+        out.reverse();
+        let v = out.into_iter().map(Sel::at).collect();
+        self.set_sels(v);
+        self.commit(typing);
+    }
+    /// Ubah semua seleksi tanpa menyunting.
+    pub fn map_sels(&mut self, f: impl Fn(&Buffer, Sel) -> Sel) {
+        let v: Vec<Sel> = self.sels().into_iter().map(|s| f(self, s)).collect();
+        self.set_sels(v);
+    }
+    /// Pilih kemunculan berikutnya dari teks terseleksi. false bila tidak ada lagi.
+    pub fn select_next(&mut self) -> bool {
+        if self.sel.is_empty() {
+            let (a, b) = self.word_at(self.sel.cur);
+            if a == b {
+                return false;
+            }
+            self.sel = Sel { anchor: a, cur: b };
+            return true;
+        }
+        let t = self.selected();
+        if t.contains('\n') {
+            return false;
+        }
+        let from = self.sel.range().1;
+        let all = self.sels();
+        let n = self.lines.len();
+        for k in 0..=n {
+            let line = (from.line + k) % n;
+            let start = if k == 0 { from.col } else { 0 };
+            let mut at = start;
+            while let Some(i) = self.lines[line].get(at..).and_then(|s| s.find(&t)) {
+                let s = Sel { anchor: Pos::new(line, at + i), cur: Pos::new(line, at + i + t.len()) };
+                if !all.iter().any(|x| x.range() == s.range()) {
+                    self.multi.push(self.sel);
+                    self.sel = s;
+                    return true;
+                }
+                at += i + t.len();
+            }
+        }
+        false
+    }
+    pub fn select_all_same(&mut self) -> usize {
+        let mut n = 0;
+        while n < 5000 && self.select_next() {
+            n += 1;
+        }
+        self.multi.len() + 1
     }
 
     // ---------------- gerak
@@ -497,5 +601,34 @@ mod tests {
         assert_eq!(b.word_left(Pos::new(0, 13)).col, 6);
         assert_eq!(b.word_at(Pos::new(0, 8)), (Pos::new(0, 6), Pos::new(0, 13)));
         assert_eq!(b.pos_of(b.byte_offset(Pos::new(0, 5))), Pos::new(0, 5));
+    }
+    #[test]
+    fn multi_cursor() {
+        let mut b = Buffer::new("satu dua\nsatu tiga\nx satu");
+        b.sel = Sel { anchor: Pos::new(0, 0), cur: Pos::new(0, 4) };
+        assert_eq!(b.select_all_same(), 3);
+        b.each(true, |_, s, _| (s.range().0, s.range().1, "AB".into()));
+        assert_eq!(b.text(), "AB dua\nAB tiga\nx AB");
+        b.each(true, |_, s, _| (s.range().0, s.range().1, "\n".into()));
+        assert_eq!(b.text(), "AB\n dua\nAB\n tiga\nx AB\n");
+        assert_eq!(b.sels().iter().map(|s| s.cur).collect::<Vec<_>>(), [Pos::new(1, 0), Pos::new(3, 0), Pos::new(5, 0)]);
+        b.undo();
+        b.undo();
+        assert_eq!(b.text(), "satu dua\nsatu tiga\nx satu");
+        // beberapa kursor pada satu baris
+        let mut b = Buffer::new("a,b,c");
+        b.sel = Sel::at(Pos::new(0, 1));
+        b.multi = vec![Sel::at(Pos::new(0, 3)), Sel::at(Pos::new(0, 5))];
+        b.each(true, |_, s, _| (s.cur, s.cur, "XY".into()));
+        assert_eq!(b.text(), "aXY,bXY,cXY");
+        b.each(true, |_, s, i| (s.cur, s.cur, i.to_string()));
+        assert_eq!(b.text(), "aXY0,bXY1,cXY2");
+        // bookmark
+        let mut b = Buffer::new("a\nb\nc");
+        b.set_wrap(80);
+        b.marks.insert(2);
+        b.sel = Sel::at(Pos::new(0, 1));
+        b.insert("\nbaru", false);
+        assert!(b.marks.contains(&3));
     }
 }

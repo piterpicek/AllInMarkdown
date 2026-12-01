@@ -34,6 +34,10 @@ pub struct Store {
     pub lang: String,
     pub dark: bool,
     pub size: f32,
+    pub font_read: String,
+    pub font_mono: String,
+    /// tampilkan panduan indentasi
+    pub guides: bool,
     pub wrap: bool,
     pub numbers: bool,
     pub whitespace: bool,
@@ -53,7 +57,7 @@ pub struct Store {
 }
 impl Default for Store {
     fn default() -> Self {
-        Store { ver: 2, lang: "en".into(), dark: false, size: 14.0, wrap: true, numbers: true, whitespace: false, sidebar: false, side_tab: 0, autosave: false, check_default: true, mode: Mode::Live, workspace: None, recent: vec![], recent_dirs: vec![], docs: vec![], active: 0, split: 0.5, win: None }
+        Store { ver: 2, lang: "en".into(), dark: false, size: 14.0, font_read: "Segoe UI".into(), font_mono: "Consolas".into(), guides: true, wrap: true, numbers: true, whitespace: false, sidebar: false, side_tab: 0, autosave: false, check_default: true, mode: Mode::Live, workspace: None, recent: vec![], recent_dirs: vec![], docs: vec![], active: 0, split: 0.5, win: None }
     }
 }
 

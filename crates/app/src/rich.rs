@@ -473,7 +473,7 @@ pub fn job(cs: &[Cell], p: &theme::Pal, size: f32, bold: bool, color: Color32) -
         let small = st & (md::SUB | md::SUP) != 0;
         let b = bold || st & md::BOLD != 0;
         let sz = size * if code { 0.88 } else if small { 0.75 } else { 1.0 };
-        let fam = if code { if b { theme::mono_bold() } else { egui::FontFamily::Monospace } } else { theme::fam(b, st & md::ITALIC != 0) };
+        let fam = if code { if b { theme::mono_bold() } else { egui::FontFamily::Monospace } } else { theme::rfam(b, st & md::ITALIC != 0) };
         let col = if c.link.is_some() { p.link } else { color };
         let mut f = TextFormat { font_id: egui::FontId::new(sz, fam), color: col, line_height: Some(size * 1.5), valign: Align::Center, ..Default::default() };
         if st & md::SUP != 0 {
@@ -495,7 +495,7 @@ pub fn job(cs: &[Cell], p: &theme::Pal, size: f32, bold: bool, color: Color32) -
     }
     if cs.is_empty() || matches!(cs.last().map(|c| &c.g), Some(G::Br)) {
         // baris kosong tetap punya tinggi
-        j.append("", 0.0, TextFormat { font_id: egui::FontId::new(size, theme::fam(bold, false)), color, line_height: Some(size * 1.5), ..Default::default() });
+        j.append("", 0.0, TextFormat { font_id: egui::FontId::new(size, theme::rfam(bold, false)), color, line_height: Some(size * 1.5), ..Default::default() });
     }
     (j, lens)
 }

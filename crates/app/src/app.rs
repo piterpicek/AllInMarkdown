@@ -24,7 +24,63 @@ use std::{
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Op {
+    Dup,
+    DelLine,
+    LineUp,
+    LineDown,
+    Join,
+    SplitL,
+    Transpose,
+    BlankAbove,
+    BlankBelow,
+    SortAsc,
+    SortDesc,
+    SortNum,
+    Reverse,
+    Dedup,
+    NoEmpty,
+    Upper,
+    Lower,
+    Proper,
+    Sentence,
+    Invert,
+    TrimEnd,
+    TrimStart,
+    TrimBoth,
+    TabToSpace,
+    SpaceToTab,
+    Indent,
+    Outdent,
+    Comment,
+    BlockComment,
+    DateShort,
+    DateLong,
+    CopyPath,
+    CopyName,
+    CopyDir,
+    Mark,
+    MarkNext,
+    MarkPrev,
+    MarkClear,
+    Brace,
+    SelNext,
+    SelAll,
+    SelectAll,
+    Complete,
+    ReadOnly,
+    FindSel,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cmd {
+    Op(Op),
+    Full,
+    OnTop,
+    Guides,
+    FindNext,
+    FindPrev,
+
     New,
     Open,
     OpenDir,
@@ -93,7 +149,58 @@ pub fn commands() -> Vec<(Cmd, &'static str, Option<KeyboardShortcut>)> {
     let c = |k| Some(KeyboardShortcut::new(Modifiers::COMMAND, k));
     let cs = |k| Some(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k));
     let ca = |k| Some(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, k));
+    let al = |k| Some(KeyboardShortcut::new(Modifiers::ALT, k));
     vec![
+        (Cmd::Op(self::Op::Dup), "Duplicate line", None),
+        (Cmd::Op(self::Op::DelLine), "Delete line", None),
+        (Cmd::Op(self::Op::LineUp), "Move line up", None),
+        (Cmd::Op(self::Op::LineDown), "Move line down", None),
+        (Cmd::Op(self::Op::Join), "Join lines", c(Key::J)),
+        (Cmd::Op(self::Op::SplitL), "Split lines", None),
+        (Cmd::Op(self::Op::Transpose), "Swap with previous line", c(Key::T)),
+        (Cmd::Op(self::Op::BlankAbove), "Insert blank line above", None),
+        (Cmd::Op(self::Op::BlankBelow), "Insert blank line below", None),
+        (Cmd::Op(self::Op::SortAsc), "Sort lines ascending", None),
+        (Cmd::Op(self::Op::SortDesc), "Sort lines descending", None),
+        (Cmd::Op(self::Op::SortNum), "Sort lines as numbers", None),
+        (Cmd::Op(self::Op::Reverse), "Reverse line order", None),
+        (Cmd::Op(self::Op::Dedup), "Remove duplicate lines", None),
+        (Cmd::Op(self::Op::NoEmpty), "Remove empty lines", None),
+        (Cmd::Op(self::Op::Upper), "UPPERCASE", cs(Key::U)),
+        (Cmd::Op(self::Op::Lower), "lowercase", c(Key::U)),
+        (Cmd::Op(self::Op::Proper), "Proper Case", al(Key::U)),
+        (Cmd::Op(self::Op::Sentence), "Sentence case", ca(Key::U)),
+        (Cmd::Op(self::Op::Invert), "Invert case", None),
+        (Cmd::Op(self::Op::TrimEnd), "Trim trailing space", None),
+        (Cmd::Op(self::Op::TrimStart), "Trim leading space", None),
+        (Cmd::Op(self::Op::TrimBoth), "Trim leading and trailing space", None),
+        (Cmd::Op(self::Op::TabToSpace), "Tabs to spaces", None),
+        (Cmd::Op(self::Op::SpaceToTab), "Leading spaces to tabs", None),
+        (Cmd::Op(self::Op::Indent), "Increase indent", None),
+        (Cmd::Op(self::Op::Outdent), "Decrease indent", None),
+        (Cmd::Op(self::Op::Comment), "Toggle line comment", c(Key::Q)),
+        (Cmd::Op(self::Op::BlockComment), "Toggle block comment", None),
+        (Cmd::Op(self::Op::DateShort), "Date and time (short)", None),
+        (Cmd::Op(self::Op::DateLong), "Date and time (long)", None),
+        (Cmd::Op(self::Op::CopyPath), "Copy full path", None),
+        (Cmd::Op(self::Op::CopyName), "Copy file name", None),
+        (Cmd::Op(self::Op::CopyDir), "Copy folder path", None),
+        (Cmd::Op(self::Op::Mark), "Toggle bookmark", Some(KeyboardShortcut::new(Modifiers::COMMAND, Key::F2))),
+        (Cmd::Op(self::Op::MarkNext), "Next bookmark", Some(KeyboardShortcut::new(Modifiers::NONE, Key::F2))),
+        (Cmd::Op(self::Op::MarkPrev), "Previous bookmark", Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::F2))),
+        (Cmd::Op(self::Op::MarkClear), "Clear all bookmarks", None),
+        (Cmd::Op(self::Op::Brace), "Go to matching brace", c(Key::M)),
+        (Cmd::Op(self::Op::SelNext), "Select next occurrence", cs(Key::D)),
+        (Cmd::Op(self::Op::SelAll), "Select all occurrences", ca(Key::D)),
+        (Cmd::Op(self::Op::SelectAll), "Select all", None),
+        (Cmd::Op(self::Op::Complete), "Complete word", None),
+        (Cmd::Op(self::Op::ReadOnly), "Read-only", None),
+        (Cmd::Op(self::Op::FindSel), "Find selection, next", Some(KeyboardShortcut::new(Modifiers::COMMAND, Key::F3))),
+        (Full, "Full screen", Some(KeyboardShortcut::new(Modifiers::NONE, Key::F11))),
+        (OnTop, "Always on top", None),
+        (Guides, "Indent guides", None),
+        (FindNext, "Find next", None),
+        (FindPrev, "Find previous", None),
         (New, "New", c(Key::N)),
         (Open, "Open file…", c(Key::O)),
         (OpenDir, "Open folder…", cs(Key::O)),
@@ -103,6 +210,9 @@ pub fn commands() -> Vec<(Cmd, &'static str, Option<KeyboardShortcut>)> {
         (Close, "Close tab", c(Key::W)),
         (CloseAll, "Close all tabs", cs(Key::W)),
         (Exit, "Exit", None),
+        (Cut, "Cut", None),
+        (Copy, "Copy", None),
+        (Paste, "Paste", None),
         (Undo, "Undo", None),
         (Redo, "Redo", None),
         (FindFiles, "Find in files…", cs(Key::F)),
@@ -168,6 +278,31 @@ pub fn commands() -> Vec<(Cmd, &'static str, Option<KeyboardShortcut>)> {
     ]
 }
 
+/// Pintasan yang ditangani langsung oleh editor (hanya untuk ditampilkan di menu).
+pub fn shown_key(c: Cmd) -> &'static str {
+    match c {
+        Cmd::Undo => "Ctrl+Z",
+        Cmd::Redo => "Ctrl+Y",
+        Cmd::Cut => "Ctrl+X",
+        Cmd::Copy => "Ctrl+C",
+        Cmd::Paste => "Ctrl+V",
+        Cmd::FindNext => "F3",
+        Cmd::FindPrev => "Shift+F3",
+        Cmd::Op(Op::Dup) => "Ctrl+D",
+        Cmd::Op(Op::DelLine) => "Ctrl+L",
+        Cmd::Op(Op::LineUp) => "Ctrl+Shift+Up",
+        Cmd::Op(Op::LineDown) => "Ctrl+Shift+Down",
+        Cmd::Op(Op::SplitL) => "Ctrl+I",
+        Cmd::Op(Op::BlankAbove) => "Ctrl+Alt+Enter",
+        Cmd::Op(Op::BlankBelow) => "Ctrl+Alt+Shift+Enter",
+        Cmd::Op(Op::Indent) => "Tab",
+        Cmd::Op(Op::Outdent) => "Shift+Tab",
+        Cmd::Op(Op::SelectAll) => "Ctrl+A",
+        Cmd::Op(Op::Complete) => "Ctrl+Space",
+        _ => "",
+    }
+}
+
 #[derive(Default)]
 pub struct FindBar {
     pub open: bool,
@@ -177,14 +312,21 @@ pub struct FindBar {
     pub case: bool,
     pub word: bool,
     pub regex: bool,
+    /// \\n, \\t, \\r dikenali
+    pub ext: bool,
     pub focus: bool,
     pub err: String,
     key: (u64, u64, String),
     pub hits: Vec<(Pos, Pos)>,
 }
+/// "\\n" -> baris baru, dst.
+pub fn unescape(s: &str) -> String {
+    s.replace("\\\\", "\u{1}").replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "").replace('\u{1}', "\\")
+}
+
 impl FindBar {
     pub fn build(&self) -> Result<regex::Regex, String> {
-        let mut s = if self.regex { self.q.clone() } else { regex::escape(&self.q) };
+        let mut s = if self.regex { self.q.clone() } else { regex::escape(&if self.ext { unescape(&self.q) } else { self.q.clone() }) };
         if self.word {
             s = format!(r"\b(?:{s})\b");
         }
@@ -205,6 +347,7 @@ pub enum Modal {
     About,
     Prefs,
     Assoc,
+    ReplaceFiles(usize),
     Convert(ConvertDlg),
 }
 
@@ -276,6 +419,7 @@ pub struct Home {
 #[derive(Default)]
 pub struct Search {
     pub q: String,
+    pub with: String,
     pub case: bool,
     pub results: Vec<(PathBuf, usize, String)>,
     pub rx: Option<Receiver<(PathBuf, usize, String)>>,
@@ -302,6 +446,9 @@ pub struct App {
     pub langs: Vec<(String, String)>,
     pub assoc: AssocState,
     pub ask_default: bool,
+    pub main_asc: crate::fallback::Main,
+    pub full: bool,
+    pub on_top: bool,
     uid: u64,
     theme_set: Option<bool>,
     hwnd: Option<isize>,
@@ -321,7 +468,10 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, st: Store, args: Vec<PathBuf>, inst: Option<crate::instance::Instance>) -> App {
-        theme::install_fonts(&cc.egui_ctx);
+        let asc = theme::install_fonts(&cc.egui_ctx, &st.font_read, &st.font_mono);
+        let main_asc = Arc::new(std::sync::RwLock::new(asc));
+        // ganti penyedia bawaan dengan yang menyejajarkan garis dasar
+        cc.egui_ctx.set_font_providers(vec![Arc::new(crate::fallback::Aligned::new(main_asc.clone()))]);
         theme::apply(&cc.egui_ctx, st.dark);
         aim_core::i18n::load(&aim_core::i18n::dirs(&store::dir()), &st.lang);
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -341,6 +491,9 @@ impl App {
             asset_list: (None, vec![]),
             conv: None,
             assoc: AssocState::default(),
+            main_asc,
+            full: false,
+            on_top: false,
             ask_default: st.check_default && !is_default_md(),
             langs: aim_core::i18n::list(&aim_core::i18n::dirs(&store::dir())),
             // unik lintas sesi agar berkas cadangan tidak saling menimpa
@@ -738,6 +891,12 @@ impl App {
 
     pub fn run(&mut self, c: Cmd, ctx: &egui::Context) {
         use Cmd::*;
+        let text = self.doc().map(|d| !d.is_md()).unwrap_or(false);
+        let c = match c {
+            Bold if text => Cmd::Op(self::Op::Brace),
+            Italic if text => Cmd::Op(self::Op::SplitL),
+            c => c,
+        };
         let edit = |a: &mut App, f: &mut dyn FnMut(&mut Doc)| {
             if let Some(d) = a.doc() {
                 if d.mode == store::Mode::Read {
@@ -814,6 +973,18 @@ impl App {
         }
         match c {
             TableOp(_) => self.say(tr("Place the cursor inside a table")),
+            Cmd::Op(o) => self.run_op(o, ctx),
+            Full => {
+                self.full = !self.full;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.full));
+            }
+            OnTop => {
+                self.on_top = !self.on_top;
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+            }
+            Guides => self.st.guides = !self.st.guides,
+            FindNext => self.find_step(false),
+            FindPrev => self.find_step(true),
             New => self.new_doc(),
             Open => {
                 let mut d = rfd::FileDialog::new().add_filter(tr("Markdown & text"), &["md", "markdown", "mdown", "txt", "pdf"]).add_filter(tr("All"), &["*"]);
@@ -1282,7 +1453,7 @@ impl App {
             d.ed.hits.clear();
             return;
         }
-        let sig = format!("{}|{}{}{}", self.find.q, self.find.case, self.find.word, self.find.regex);
+        let sig = format!("{}|{}{}{}{}", self.find.q, self.find.case, self.find.word, self.find.regex, self.find.ext);
         if self.find.key != (d.uid, d.buf.rev, sig.clone()) {
             self.find.key = (d.uid, d.buf.rev, sig);
             self.find.hits.clear();
@@ -1330,7 +1501,7 @@ impl App {
     pub fn replace_one(&mut self) {
         self.update_find();
         let Ok(re) = self.find.build() else { return };
-        let with = self.find.with.clone();
+        let with = if self.find.ext && !self.find.regex { unescape(&self.find.with) } else { self.find.with.clone() };
         let rx = self.find.regex;
         if let Some(d) = self.docs.get_mut(self.active) {
             let (a, b) = d.buf.sel.range();
@@ -1350,7 +1521,7 @@ impl App {
         if n == 0 {
             return;
         }
-        let with = self.find.with.clone();
+        let with = if self.find.ext && !self.find.regex { unescape(&self.find.with) } else { self.find.with.clone() };
         let rx = self.find.regex;
         if let Some(d) = self.docs.get_mut(self.active) {
             let t = d.buf.text();
@@ -1413,11 +1584,11 @@ impl eframe::App for App {
         if self.modal.is_none() {
             let mut hit = Vec::new();
             ctx.input_mut(|i| {
-                for (c, _, s) in commands() {
-                    if let Some(s) = s {
-                        if i.consume_shortcut(&s) {
-                            hit.push(c);
-                        }
+                let mut list: Vec<_> = commands().into_iter().filter_map(|(c, _, s)| s.map(|s| (c, s))).collect();
+                list.sort_by_key(|(_, s)| std::cmp::Reverse(s.modifiers.ctrl as u8 + s.modifiers.command as u8 + s.modifiers.shift as u8 + s.modifiers.alt as u8));
+                for (c, s) in list {
+                    if i.consume_shortcut(&s) {
+                        hit.push(c);
                     }
                 }
                 if i.consume_key(Modifiers::COMMAND, Key::Plus) {
@@ -1516,7 +1687,262 @@ impl eframe::App for App {
     }
 }
 
+/// Tanggal dan waktu setempat.
+fn now(long: bool) -> String {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(t: *mut [u16; 8]);
+    }
+    let mut t = [0u16; 8];
+    unsafe { GetLocalTime(&mut t) };
+    let [y, mo, dow, d, h, mi, ..] = t;
+    if long {
+        let days = [tr("Sunday"), tr("Monday"), tr("Tuesday"), tr("Wednesday"), tr("Thursday"), tr("Friday"), tr("Saturday")];
+        let months = [tr("January"), tr("February"), tr("March"), tr("April"), tr("May"), tr("June"), tr("July"), tr("August"), tr("September"), tr("October"), tr("November"), tr("December")];
+        format!("{}, {d} {} {y} {h:02}:{mi:02}", days[dow as usize % 7], months[(mo as usize + 11) % 12])
+    } else {
+        format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}")
+    }
+}
+
 impl App {
+    fn run_op(&mut self, o: Op, ctx: &egui::Context) {
+        let Some(d) = self.docs.get_mut(self.active).filter(|_| !self.home_active) else { return };
+        match o {
+            Op::CopyPath | Op::CopyName | Op::CopyDir => {
+                let p = d.path.clone();
+                let t = match o {
+                    Op::CopyName => d.name.clone(),
+                    Op::CopyPath => p.map(|p| p.display().to_string()).unwrap_or_default(),
+                    _ => p.and_then(|p| p.parent().map(|p| p.display().to_string())).unwrap_or_default(),
+                };
+                return ctx.copy_text(t);
+            }
+            Op::ReadOnly => {
+                d.read_only = !d.read_only;
+                return;
+            }
+            Op::Mark | Op::MarkNext | Op::MarkPrev | Op::MarkClear => {
+                let l = d.buf.sel.cur.line;
+                let b = &mut d.buf;
+                let to = match o {
+                    Op::Mark => {
+                        if !b.marks.remove(&l) {
+                            b.marks.insert(l);
+                        }
+                        None
+                    }
+                    Op::MarkClear => {
+                        b.marks.clear();
+                        None
+                    }
+                    Op::MarkNext => b.marks.range(l + 1..).next().or(b.marks.iter().next()).copied(),
+                    _ => b.marks.range(..l).next_back().or(b.marks.iter().next_back()).copied(),
+                };
+                if let Some(t) = to {
+                    self.jump_line(t);
+                }
+                return;
+            }
+            Op::FindSel => {
+                let t = if d.buf.sel.is_empty() {
+                    let (a, e) = d.buf.word_at(d.buf.sel.cur);
+                    d.buf.sel = Sel { anchor: a, cur: e };
+                    d.buf.selected()
+                } else {
+                    d.buf.selected()
+                };
+                if !t.is_empty() && !t.contains('\n') {
+                    self.find.q = t;
+                    self.find.open = true;
+                    self.find.regex = false;
+                    self.find_step(false);
+                }
+                return;
+            }
+            Op::SelectAll if d.mode != Mode::Editor => {
+                d.buf.multi.clear();
+                d.buf.sel = Sel { anchor: Pos::default(), cur: d.buf.end() };
+                d.ed.want_focus = true;
+                return;
+            }
+            Op::Brace | Op::SelNext | Op::SelAll | Op::Complete | Op::SelectAll => {
+                match o {
+                    Op::Brace => {
+                        if let Some((a, z)) = ops::brace(&d.buf) {
+                            d.buf.multi.clear();
+                            let at_open = d.buf.sel.cur == a;
+                            d.buf.sel = Sel::at(if at_open { z } else if d.buf.sel.cur == z { a } else { z });
+                        }
+                    }
+                    Op::SelNext => {
+                        d.buf.select_next();
+                    }
+                    Op::SelAll => {
+                        let n = d.buf.select_all_same();
+                        d.ed.want_focus = true;
+                        return self.say(trf("{0} occurrences selected", &[&n]));
+                    }
+                    Op::Complete => d.ed.comp = ops::completions(&d.buf).map(|(p, v)| (p, v, 0)),
+                    _ => {}
+                }
+                d.ed.reveal = true;
+                d.ed.want_focus = true;
+                return;
+            }
+            _ => {}
+        }
+        if d.read_only || d.mode == Mode::Read {
+            return;
+        }
+        let lang = d.lang();
+        let mut f = |d: &mut Doc| {
+            let b = &mut d.buf;
+            let each = |b: &mut crate::buffer::Buffer, g: &dyn Fn(&str) -> String| ops::lines_op(b, true, |v| v.iter().map(|l| g(l)).collect());
+            match o {
+                Op::Dup => ops::duplicate(b),
+                Op::DelLine => ops::delete_line(b),
+                Op::LineUp => ops::move_lines(b, true),
+                Op::LineDown => ops::move_lines(b, false),
+                Op::Join => ops::join_lines(b),
+                Op::SplitL => ops::split_lines(b, 80),
+                Op::Transpose => ops::transpose(b),
+                Op::BlankAbove => ops::blank_line(b, true),
+                Op::BlankBelow => ops::blank_line(b, false),
+                Op::SortAsc => ops::lines_op(b, true, |mut v| {
+                    v.sort();
+                    v
+                }),
+                Op::SortDesc => ops::lines_op(b, true, |mut v| {
+                    v.sort_by(|a, b| b.cmp(a));
+                    v
+                }),
+                Op::SortNum => ops::lines_op(b, true, |mut v| {
+                    v.sort_by(|a, b| ops::natural(a, b));
+                    v
+                }),
+                Op::Reverse => ops::lines_op(b, true, |mut v| {
+                    v.reverse();
+                    v
+                }),
+                Op::Dedup => ops::lines_op(b, true, |v| {
+                    let mut seen = std::collections::HashSet::new();
+                    v.into_iter().filter(|l| seen.insert(l.clone())).collect()
+                }),
+                Op::NoEmpty => ops::lines_op(b, true, |v| v.into_iter().filter(|l| !l.trim().is_empty()).collect()),
+                Op::Upper => ops::map_sel(b, |s| s.to_uppercase()),
+                Op::Lower => ops::map_sel(b, |s| s.to_lowercase()),
+                Op::Proper => ops::map_sel(b, ops::proper),
+                Op::Sentence => ops::map_sel(b, ops::sentence),
+                Op::Invert => ops::map_sel(b, ops::invert),
+                Op::TrimEnd => each(b, &|l| l.trim_end().to_string()),
+                Op::TrimStart => each(b, &|l| l.trim_start().to_string()),
+                Op::TrimBoth => each(b, &|l| l.trim().to_string()),
+                Op::TabToSpace => each(b, &|l| {
+                    let mut x = 0;
+                    let mut o = String::new();
+                    for c in l.chars() {
+                        if c == '\t' {
+                            let n = 4 - x % 4;
+                            o.push_str(&" ".repeat(n));
+                            x += n;
+                        } else {
+                            o.push(c);
+                            x += crate::buffer::cw(c);
+                        }
+                    }
+                    o
+                }),
+                Op::SpaceToTab => each(b, &|l| {
+                    let n = l.len() - l.trim_start_matches(' ').len();
+                    format!("{}{}{}", "\t".repeat(n / 4), " ".repeat(n % 4), &l[n..])
+                }),
+                Op::Indent => ops::indent(b),
+                Op::Outdent => ops::outdent(b),
+                Op::Comment => match lang {
+                    Some(l) if !l.line.is_empty() => ops::toggle_comment(b, l.line),
+                    Some(l) if l.block.is_some() => {
+                        let (x, y) = l.block.unwrap();
+                        ops::toggle_block_comment(b, x, y)
+                    }
+                    _ => ops::toggle_comment(b, "//"),
+                },
+                Op::BlockComment => {
+                    let (x, y) = lang.and_then(|l| l.block).unwrap_or(("/*", "*/"));
+                    ops::toggle_block_comment(b, x, y)
+                }
+                Op::DateShort => b.insert(&now(false), false),
+                Op::DateLong => b.insert(&now(true), false),
+                _ => {}
+            }
+        };
+        if d.mode == Mode::Editor && d.is_md() && d.live.is_none() {
+            match o {
+                Op::DateShort => return d.rich_insert_md(&now(false)),
+                Op::DateLong => return d.rich_insert_md(&now(true)),
+                Op::Indent | Op::Outdent => return d.rich_indent(o == Op::Indent),
+                _ => {}
+            }
+            if d.rich.active() {
+                d.rich_block(&mut f);
+                d.rich.focus = true;
+            }
+        } else if d.live.is_some() {
+            d.live = None;
+            f(d);
+        } else {
+            f(d);
+            d.ed.reveal = true;
+            d.ed.want_focus = true;
+        }
+        if let Some(d) = self.docs.get_mut(self.active) {
+            d.edited = Instant::now();
+        }
+    }
+
+    /// Ganti di semua berkas hasil pencarian.
+    pub fn replace_in_files(&mut self) {
+        let (q, with, case) = (self.search.q.clone(), self.search.with.clone(), self.search.case);
+        let Ok(re) = regex::RegexBuilder::new(&regex::escape(&q)).case_insensitive(!case).build() else { return };
+        let mut files: Vec<PathBuf> = self.search.results.iter().map(|r| r.0.clone()).collect();
+        files.sort();
+        files.dedup();
+        let (mut nf, mut n, mut bad) = (0, 0, 0);
+        for f in files {
+            // dokumen terbuka: ubah di penyangga agar bisa diurungkan
+            if let Some(d) = self.docs.iter_mut().find(|d| d.path.as_deref() == Some(f.as_path())) {
+                let t = d.buf.text();
+                let k = re.find_iter(&t).count();
+                if k > 0 {
+                    d.live = None;
+                    d.buf.set_text(&re.replace_all(&t, regex::NoExpand(&with)));
+                    d.edited = Instant::now();
+                    n += k;
+                    nf += 1;
+                }
+                continue;
+            }
+            let Ok((t, enc, eol)) = textfile::load(&f) else { continue };
+            let k = re.find_iter(&t).count();
+            if k == 0 {
+                continue;
+            }
+            match textfile::save(&f, &re.replace_all(&t, regex::NoExpand(&with)), enc, eol) {
+                Ok(_) => {
+                    n += k;
+                    nf += 1;
+                }
+                Err(_) => bad += 1,
+            }
+        }
+        self.search.results.clear();
+        let mut m = trf("{0} replaced in {1} files", &[&n, &nf]);
+        if bad > 0 {
+            m += &trf(", {0} files could not be written", &[&bad]);
+        }
+        self.say(m);
+    }
+
     /// Lompat ke baris sesuai mode tampilan.
     pub fn jump_line(&mut self, line: usize) {
         let Some(d) = self.docs.get_mut(self.active) else { return };
@@ -1554,7 +1980,7 @@ impl App {
         let mut acts = Vec::new();
         let mut paste = None;
         let mut cmds = Vec::new();
-        let opts = Opts { size, wrap: self.st.wrap, numbers: self.st.numbers, whitespace: self.st.whitespace, markdown: is_md, dark, read_only: d.read_only };
+        let opts = Opts { size, wrap: self.st.wrap, numbers: self.st.numbers, whitespace: self.st.whitespace, markdown: is_md, lang: d.lang(), guides: self.st.guides && !is_md, dark, read_only: d.read_only };
         let rect = ui.available_rect_before_wrap();
         let split_x = rect.left() + (rect.width() * self.st.split.clamp(0.15, 0.85)).round();
         let (er, pr) = match mode {

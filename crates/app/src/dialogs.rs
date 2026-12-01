@@ -80,6 +80,18 @@ pub fn modal(app: &mut App, ctx: &egui::Context) {
                 _ => {}
             }
         }
+        Modal::ReplaceFiles(n) => {
+            let (b, c) = ui::dialog(ctx, dark, "replfiles", tr("Replace in files"), 420.0, |ui| {
+                ui.label(trf("Replace \"{0}\" with \"{1}\" on {2} lines?", &[&app.search.q, &app.search.with, &n]));
+                ui.weak(tr("Files that are not open are changed on disk and cannot be undone here."));
+                ui::buttons(ui, &[tr("Replace all"), tr("Cancel")])
+            });
+            match pick(b, c, false) {
+                R::Ok => app.replace_in_files(),
+                R::Keep => app.modal = Some(Modal::ReplaceFiles(n)),
+                _ => {}
+            }
+        }
         Modal::Link(mut u) => {
             let (b, c) = ui::dialog(ctx, dark, "link", tr("Link"), 400.0, |ui| {
                 edit(ui, &mut u, "https://");
@@ -474,6 +486,23 @@ fn prefs(app: &mut App, ctx: &egui::Context) -> bool {
                 ui.radio_value(&mut app.st.dark, false, tr("Light"));
                 ui.radio_value(&mut app.st.dark, true, tr("Dark"));
             });
+            for (t, list, k) in [(tr("Reading font"), &crate::fonts::READ[..], 0), (tr("Editor font"), &crate::fonts::MONO[..], 1)] {
+                row(ui, t, &mut |ui| {
+                    let cur = if k == 0 { app.st.font_read.clone() } else { app.st.font_mono.clone() };
+                    egui::ComboBox::from_id_salt(("font", k)).width(190.0).selected_text(cur.as_str()).show_ui(ui, |ui| {
+                        for n in crate::fonts::installed(list) {
+                            let label = if n == "Courier New" { format!("{n} (Notepad++)") } else if n == "Consolas" && k == 1 { format!("{n} (VS Code)") } else { n.to_string() };
+                            if ui.selectable_label(cur == n, label).clicked() {
+                                if k == 0 { app.st.font_read = n.into() } else { app.st.font_mono = n.into() }
+                                let a = theme::install_fonts(ui.ctx(), &app.st.font_read, &app.st.font_mono);
+                                if let Ok(mut m) = app.main_asc.write() {
+                                    *m = a;
+                                }
+                            }
+                        }
+                    });
+                });
+            }
             row(ui, tr("Text size"), &mut |ui| {
                 ui.add(egui::DragValue::new(&mut app.st.size).range(8.0..=40.0).speed(0.2).max_decimals(0));
                 if ui.button("−").clicked() {
@@ -488,6 +517,7 @@ fn prefs(app: &mut App, ctx: &egui::Context) -> bool {
             ui.checkbox(&mut app.st.wrap, tr("Word wrap"));
             ui.checkbox(&mut app.st.numbers, tr("Line numbers"));
             ui.checkbox(&mut app.st.whitespace, tr("Show whitespace"));
+            ui.checkbox(&mut app.st.guides, tr("Indent guides"));
         });
         ui::buttons(ui, &[tr("Close")])
     });

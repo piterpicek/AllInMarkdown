@@ -85,6 +85,305 @@ pub fn marker(t: &str) -> usize {
     0
 }
 
+/// Rentang baris seleksi; tanpa seleksi = seluruh dokumen bila `all`.
+fn span_or_all(b: &Buffer, all: bool) -> (usize, usize) {
+    if b.sel.is_empty() && all { (0, b.lines.len() - 1) } else { line_span(b) }
+}
+/// Ganti sekelompok baris utuh.
+pub fn lines_op(b: &mut Buffer, all: bool, f: impl FnOnce(Vec<String>) -> Vec<String>) {
+    let (a, z) = span_or_all(b, all);
+    let old = b.lines[a..=z].to_vec();
+    let new = f(old.clone());
+    if new == old {
+        return;
+    }
+    let whole = b.sel.is_empty();
+    let keep = b.sel.cur;
+    b.begin();
+    let e = if new.is_empty() {
+        // hapus barisnya sekalian
+        if z + 1 < b.lines.len() {
+            b.replace(Pos::new(a, 0), Pos::new(z + 1, 0), "")
+        } else {
+            let s = if a > 0 { Pos::new(a - 1, b.lines[a - 1].len()) } else { Pos::default() };
+            let e = b.end();
+            b.replace(s, e, "")
+        }
+    } else {
+        let end = Pos::new(z, b.lines[z].len());
+        b.replace(Pos::new(a, 0), end, &new.join("\n"))
+    };
+    b.sel = if whole { Sel::at(b.clamp(keep)) } else { Sel { anchor: b.clamp(Pos::new(a, 0)), cur: e } };
+    b.commit(false);
+}
+
+/// Urutkan alami: angka di dalam teks dibandingkan sebagai angka.
+pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, _) => return std::cmp::Ordering::Less,
+            (_, None) => return std::cmp::Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let mut n = [String::new(), String::new()];
+                while let Some(k) = x.next_if(|k| k.is_ascii_digit()) {
+                    n[0].push(k);
+                }
+                while let Some(k) = y.next_if(|k| k.is_ascii_digit()) {
+                    n[1].push(k);
+                }
+                let t = n.map(|s| s.trim_start_matches('0').to_string());
+                let o = t[0].len().cmp(&t[1].len()).then(t[0].cmp(&t[1]));
+                if o.is_ne() {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_lowercase().cmp(d.to_lowercase());
+                if o.is_ne() {
+                    return o;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+/// Ubah teks terseleksi (atau kata di kursor) pada semua kursor.
+pub fn map_sel(b: &mut Buffer, f: impl Fn(&str) -> String) {
+    if b.multi.is_empty() && b.sel.is_empty() {
+        let (a, e) = b.word_at(b.sel.cur);
+        b.sel = Sel { anchor: a, cur: e };
+    }
+    let keep: Vec<(Pos, Pos)> = b.sels().iter().map(|s| s.range()).collect();
+    b.each(false, |b, s, _| {
+        let (x, y) = s.range();
+        (x, y, f(&b.slice(x, y)))
+    });
+    if keep.len() == 1 {
+        let e = b.sel.cur;
+        b.sel = Sel { anchor: keep[0].0, cur: e };
+    }
+}
+pub fn proper(s: &str) -> String {
+    let mut up = true;
+    s.chars()
+        .flat_map(|c| {
+            let v: Vec<char> = if !c.is_alphanumeric() && c != '\'' {
+                up = true;
+                vec![c]
+            } else if up {
+                up = false;
+                c.to_uppercase().collect()
+            } else {
+                c.to_lowercase().collect()
+            };
+            v
+        })
+        .collect()
+}
+pub fn sentence(s: &str) -> String {
+    let mut up = true;
+    s.chars()
+        .flat_map(|c| {
+            let v: Vec<char> = if c.is_alphabetic() {
+                if std::mem::take(&mut up) { c.to_uppercase().collect() } else { c.to_lowercase().collect() }
+            } else {
+                if matches!(c, '.' | '!' | '?' | '\n') {
+                    up = true;
+                }
+                vec![c]
+            };
+            v
+        })
+        .collect()
+}
+pub fn invert(s: &str) -> String {
+    s.chars().flat_map(|c| if c.is_uppercase() { c.to_lowercase().collect::<Vec<_>>() } else { c.to_uppercase().collect() }).collect()
+}
+
+/// Komentar baris: pasang atau lepas.
+pub fn toggle_comment(b: &mut Buffer, mark: &str) {
+    let (a, z) = line_span(b);
+    let m = mark.trim_end();
+    let on = (a..=z).filter(|i| !b.lines[*i].trim().is_empty()).all(|i| b.lines[i].trim_start().starts_with(m));
+    let ind = (a..=z).filter(|i| !b.lines[*i].trim().is_empty()).map(|i| indent_of(&b.lines[i])).min().unwrap_or(0);
+    map_lines(b, |_, l| {
+        if l.trim().is_empty() {
+            return l.to_string();
+        }
+        if on {
+            let k = indent_of(l);
+            let r = &l[k + m.len()..];
+            format!("{}{}", &l[..k], r.strip_prefix(' ').unwrap_or(r))
+        } else {
+            let k = (0..=ind.min(l.len())).rev().find(|k| l.is_char_boundary(*k)).unwrap_or(0);
+            format!("{}{m} {}", &l[..k], &l[k..])
+        }
+    });
+}
+pub fn toggle_block_comment(b: &mut Buffer, open: &str, close: &str) {
+    if b.sel.is_empty() {
+        let l = b.sel.cur.line;
+        b.sel = Sel { anchor: Pos::new(l, indent_of(&b.lines[l])), cur: Pos::new(l, b.lines[l].len()) };
+    }
+    let t = b.selected();
+    let s = b.sel.range().0;
+    let new = match t.strip_prefix(open).and_then(|x| x.strip_suffix(close)) {
+        Some(x) => x.trim().to_string(),
+        None => format!("{open} {t} {close}"),
+    };
+    b.insert(&new, false);
+    b.sel = Sel { anchor: s, cur: b.sel.cur };
+}
+
+/// Gabungkan baris terseleksi (atau dengan baris berikutnya).
+pub fn join_lines(b: &mut Buffer) {
+    let (a, mut z) = line_span(b);
+    if a == z {
+        if z + 1 >= b.lines.len() {
+            return;
+        }
+        z += 1;
+    }
+    let t = b.lines[a..=z].iter().enumerate().map(|(i, l)| if i == 0 { l.trim_end() } else { l.trim() }).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    b.begin();
+    let end = Pos::new(z, b.lines[z].len());
+    let e = b.replace(Pos::new(a, 0), end, &t);
+    b.sel = Sel::at(e);
+    b.commit(false);
+}
+/// Pecah baris panjang pada lebar kolom.
+pub fn split_lines(b: &mut Buffer, cols: usize) {
+    lines_op(b, false, |v| {
+        v.iter()
+            .flat_map(|l| {
+                let w = crate::buffer::wrap_line(l, cols);
+                (0..w.len()).map(|i| l[w[i]..w.get(i + 1).copied().unwrap_or(l.len())].trim_end().to_string()).collect::<Vec<_>>()
+            })
+            .collect()
+    });
+}
+/// Tukar baris dengan baris di atasnya.
+pub fn transpose(b: &mut Buffer) {
+    let l = b.sel.cur.line;
+    if l == 0 {
+        return;
+    }
+    let keep = b.sel.cur;
+    let t = format!("{}\n{}", b.lines[l], b.lines[l - 1]);
+    b.begin();
+    let e = Pos::new(l, b.lines[l].len());
+    b.replace(Pos::new(l - 1, 0), e, &t);
+    b.sel = Sel::at(b.clamp(Pos::new(l, keep.col)));
+    b.commit(false);
+}
+pub fn blank_line(b: &mut Buffer, above: bool) {
+    let l = b.sel.cur.line;
+    b.begin();
+    if above {
+        b.replace(Pos::new(l, 0), Pos::new(l, 0), "\n");
+        b.sel = Sel::at(Pos::new(l, 0));
+    } else {
+        let e = Pos::new(l, b.lines[l].len());
+        b.replace(e, e, "\n");
+        b.sel = Sel::at(Pos::new(l + 1, 0));
+    }
+    b.commit(false);
+}
+
+/// Pasangan kurung di kursor: (kurung, pasangannya).
+pub fn brace(b: &Buffer) -> Option<(Pos, Pos)> {
+    const OPEN: &str = "([{";
+    const CLOSE: &str = ")]}";
+    let p = b.sel.cur;
+    let l = &b.lines[p.line];
+    let at = [Some(p.col), l[..p.col].char_indices().next_back().map(|x| x.0)].into_iter().flatten().find(|c| l[*c..].starts_with(|k| OPEN.contains(k) || CLOSE.contains(k)))?;
+    let c = l[at..].chars().next()?;
+    let here = Pos::new(p.line, at);
+    let mut depth = 0i32;
+    let mut budget = 200_000usize;
+    if let Some(i) = OPEN.find(c) {
+        let z = CLOSE.as_bytes()[i] as char;
+        for line in p.line..b.lines.len() {
+            let from = if line == p.line { at } else { 0 };
+            for (k, x) in b.lines[line][from..].char_indices() {
+                if x == c {
+                    depth += 1;
+                } else if x == z {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((here, Pos::new(line, from + k)));
+                    }
+                }
+            }
+            budget = budget.checked_sub(b.lines[line].len() + 1)?;
+        }
+    } else {
+        let a = OPEN.as_bytes()[CLOSE.find(c)?] as char;
+        for line in (0..=p.line).rev() {
+            let to = if line == p.line { at + 1 } else { b.lines[line].len() };
+            for (k, x) in b.lines[line][..to].char_indices().rev() {
+                if x == c {
+                    depth += 1;
+                } else if x == a {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((here, Pos::new(line, k)));
+                    }
+                }
+            }
+            budget = budget.checked_sub(b.lines[line].len() + 1)?;
+        }
+    }
+    None
+}
+
+/// Kata dalam dokumen yang berawalan sama dengan kata di kursor.
+pub fn completions(b: &Buffer) -> Option<(Pos, Vec<String>)> {
+    let p = b.sel.cur;
+    let l = &b.lines[p.line];
+    let pre: String = l[..p.col].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+    if pre.is_empty() {
+        return None;
+    }
+    let low = pre.to_lowercase();
+    let mut n: std::collections::HashMap<&str, usize> = Default::default();
+    for l in b.lines.iter().take(20_000) {
+        for w in l.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+            if w.len() > pre.len() && w.len() < 60 && w.to_lowercase().starts_with(&low) {
+                *n.entry(w).or_default() += 1;
+            }
+        }
+    }
+    let mut v: Vec<(&str, usize)> = n.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let v: Vec<String> = v.into_iter().take(10).map(|x| x.0.to_string()).collect();
+    (!v.is_empty()).then(|| (Pos::new(p.line, p.col - pre.len()), v))
+}
+
+/// Enter di kode: pertahankan indentasi, tambah setelah pembuka blok.
+pub fn code_newline(b: &mut Buffer, lang: &str) {
+    let p = b.sel.range().0;
+    let l = b.lines[p.line][..p.col].to_string();
+    let ind: String = l.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let t = l.trim_end();
+    let deeper = t.ends_with(['{', '(', '[']) || (t.ends_with(':') && matches!(lang, "python" | "yaml"));
+    let unit = if ind.contains('\t') { "\t" } else if lang == "yaml" { "  " } else { "    " };
+    let next = b.lines[p.line][p.col..].trim_start().starts_with(['}', ')', ']']);
+    let add = if deeper { unit } else { "" };
+    if deeper && next && b.sel.is_empty() {
+        b.begin();
+        b.replace(p, p, &format!("\n{ind}{unit}\n{ind}"));
+        b.sel = Sel::at(Pos::new(p.line + 1, ind.len() + unit.len()));
+        b.commit(false);
+    } else {
+        b.insert(&format!("\n{ind}{add}"), true);
+    }
+}
+
 pub enum Mark {
     Bullet,
     Number,
@@ -481,5 +780,39 @@ mod tests {
         next_cell(&mut x, false);
         next_cell(&mut x, false);
         assert_eq!(x.lines.len(), 4);
+    }
+    #[test]
+    fn notepad_ops() {
+        let mut x = b("b10\nb2\n\na\nb2", (0, 0), (0, 0));
+        lines_op(&mut x, true, |mut v| {
+            v.sort_by(|a, b| natural(a, b));
+            v
+        });
+        assert_eq!(x.text(), "\na\nb2\nb2\nb10");
+        lines_op(&mut x, true, |v| {
+            let mut seen = std::collections::HashSet::new();
+            v.into_iter().filter(|l| seen.insert(l.clone())).collect()
+        });
+        assert_eq!(x.text(), "\na\nb2\nb10");
+        let mut x = b("  x();\n\n  y();", (0, 0), (2, 3));
+        toggle_comment(&mut x, "//");
+        assert_eq!(x.text(), "  // x();\n\n  // y();");
+        toggle_comment(&mut x, "//");
+        assert_eq!(x.text(), "  x();\n\n  y();");
+        assert_eq!(proper("halo DUNIA baru"), "Halo Dunia Baru");
+        assert_eq!(sentence("HALO. apa KABAR"), "Halo. Apa kabar");
+        assert_eq!(invert("aB"), "Ab");
+        let mut x = b("a\n  b\nc", (0, 0), (0, 0));
+        join_lines(&mut x);
+        assert_eq!(x.text(), "a b\nc");
+        let x = b("f(a[1], {\n b })", (0, 1), (0, 1));
+        assert_eq!(brace(&x), Some((Pos::new(0, 1), Pos::new(1, 4))));
+        let x = b("f(a[1], {\n b })", (1, 5), (1, 5));
+        assert_eq!(brace(&x).unwrap().1, Pos::new(0, 1));
+        let mut x = b("fn x() {}", (0, 8), (0, 8));
+        code_newline(&mut x, "rust");
+        assert_eq!((x.text().as_str(), x.sel.cur), ("fn x() {\n    \n}", Pos::new(1, 4)));
+        let x = b("panjang pan", (0, 11), (0, 11));
+        assert_eq!(completions(&x).unwrap().1, ["panjang"]);
     }
 }

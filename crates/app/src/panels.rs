@@ -1,7 +1,7 @@
 //! Menu, bilah alat, panel samping, tab, dialog.
 use aim_core::i18n::{tr, trf};
 use crate::{
-    app::{commands, App, Cmd, Home, Modal},
+    app::{commands, shown_key, App, Cmd, Home, Modal, Op},
     images::Pic,
     preview::Ctx,
     store::Mode,
@@ -39,6 +39,9 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     let mut open: Option<PathBuf> = None;
     let mut lang: Option<String> = None;
     let mut langdir = false;
+    let mut enc = None;
+    let mut eol = None;
+    let mut syn = None;
     let cmds = commands();
     let p = theme::pal(app.st.dark);
     let dir = app.docs.get(app.active).map(|d| (d.buf.can_undo(), d.buf.can_redo())).unwrap_or_default();
@@ -47,10 +50,9 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
             ui.spacing_mut().button_padding = vec2(7.0, 3.0);
             let item = |ui: &mut Ui, run: &mut Option<Cmd>, c: Cmd, on: Option<bool>| {
                 let Some((_, n, s)) = cmds.iter().find(|x| x.0 == c) else { return };
-                let sc = match c {
-                    Cmd::Undo => "Ctrl+Z".into(),
-                    Cmd::Redo => "Ctrl+Y".into(),
-                    _ => shortcut(ui, s),
+                let sc = match shown_key(c) {
+                    "" => shortcut(ui, s),
+                    k => k.to_string(),
                 };
                 let en = match c {
                     Cmd::Undo => dir.0,
@@ -94,20 +96,58 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
                     item(ui, &mut run, c, None);
                 }
             });
+            let group = |ui: &mut Ui, run: &mut Option<Cmd>, t: &str, ops: &[Op]| {
+                w::submenu(ui, t, |ui| {
+                    w::popup_style(ui);
+                    for o in ops {
+                        item(ui, run, Cmd::Op(*o), None);
+                    }
+                });
+            };
             top(ui, tr("Edit"), &mut |ui| {
                 for c in [Cmd::Undo, Cmd::Redo] {
                     item(ui, &mut run, c, None);
                 }
                 w::sep(ui, p);
-                for c in [Cmd::Find, Cmd::Replace, Cmd::FindFiles, Cmd::Goto] {
+                for c in [Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::Op(Op::SelectAll)] {
                     item(ui, &mut run, c, None);
                 }
                 w::sep(ui, p);
-                for c in [Cmd::Bold, Cmd::Italic, Cmd::Strike, Cmd::Code, Cmd::Link] {
-                    item(ui, &mut run, c, None);
-                }
+                use Op::*;
+                group(ui, &mut run, tr("Insert"), &[DateShort, DateLong]);
+                group(ui, &mut run, tr("Copy to clipboard"), &[CopyPath, CopyName, CopyDir]);
+                group(ui, &mut run, tr("Indent"), &[Indent, Outdent]);
+                group(ui, &mut run, tr("Convert case to"), &[Upper, Lower, Proper, Sentence, Invert]);
+                group(ui, &mut run, tr("Line operations"), &[Dup, DelLine, LineUp, LineDown, Transpose, Join, SplitL, BlankAbove, BlankBelow, SortAsc, SortDesc, SortNum, Reverse, Dedup, NoEmpty]);
+                group(ui, &mut run, tr("Comment"), &[Comment, BlockComment]);
+                group(ui, &mut run, tr("Blank operations"), &[TrimEnd, TrimStart, TrimBoth, TabToSpace, SpaceToTab]);
                 w::sep(ui, p);
+                group(ui, &mut run, tr("Multi-select"), &[SelNext, SelAll]);
+                item(ui, &mut run, Cmd::Op(Complete), None);
+                w::sep(ui, p);
+                w::submenu(ui, tr("Text style"), |ui| {
+                    w::popup_style(ui);
+                    for c in [Cmd::Bold, Cmd::Italic, Cmd::Strike, Cmd::Code, Cmd::Link] {
+                        item(ui, &mut run, c, None);
+                    }
+                });
+                w::sep(ui, p);
+                let ro = app.docs.get(app.active).map(|d| d.read_only).unwrap_or(false);
+                item(ui, &mut run, Cmd::Op(ReadOnly), Some(ro));
                 item(ui, &mut run, Cmd::Palette, None);
+            });
+            top(ui, tr("Search"), &mut |ui| {
+                for c in [Cmd::Find, Cmd::FindFiles, Cmd::FindNext, Cmd::FindPrev, Cmd::Op(Op::FindSel), Cmd::Replace] {
+                    item(ui, &mut run, c, None);
+                }
+                w::sep(ui, p);
+                for c in [Cmd::Goto, Cmd::Op(Op::Brace)] {
+                    item(ui, &mut run, c, None);
+                }
+                w::sep(ui, p);
+                for o in [Op::Mark, Op::MarkNext, Op::MarkPrev, Op::MarkClear] {
+                    item(ui, &mut run, Cmd::Op(o), None);
+                }
             });
             top(ui, tr("Insert"), &mut |ui| {
                 w::submenu(ui, tr("Heading"), |ui| {
@@ -147,10 +187,36 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
                 item(ui, &mut run, Cmd::Wrap, Some(app.st.wrap));
                 item(ui, &mut run, Cmd::Numbers, Some(app.st.numbers));
                 item(ui, &mut run, Cmd::Whitespace, Some(app.st.whitespace));
+                item(ui, &mut run, Cmd::Guides, Some(app.st.guides));
+                w::sep(ui, p);
+                item(ui, &mut run, Cmd::Full, Some(app.full));
+                item(ui, &mut run, Cmd::OnTop, Some(app.on_top));
                 w::sep(ui, p);
                 for c in [Cmd::ZoomIn, Cmd::ZoomOut, Cmd::Zoom0] {
                     item(ui, &mut run, c, None);
                 }
+            });
+            top(ui, tr("Encoding"), &mut |ui| {
+                if let Some(d) = app.docs.get(app.active) {
+                    enc = encoding_menu(ui, p, d.enc).or(enc);
+                    w::sep(ui, p);
+                    for e in [textfile::Eol::CrLf, textfile::Eol::Lf, textfile::Eol::Cr] {
+                        if w::item(ui, p, Some(d.eol == e), e.name(), "", true) {
+                            eol = Some(e);
+                        }
+                    }
+                }
+            });
+            top(ui, tr("Syntax"), &mut |ui| {
+                let cur = app.docs.get(app.active).and_then(|d| d.lang());
+                egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for l in crate::lang::LANGS {
+                        if w::item(ui, p, Some(cur.map(|c| c.id) == Some(l.id)), l.name, "", true) {
+                            syn = Some(l);
+                        }
+                    }
+                });
             });
             top(ui, tr("Project"), &mut |ui| {
                 for c in [Cmd::Repo, Cmd::Scaffold, Cmd::Collect, Cmd::Check] {
@@ -183,6 +249,21 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     }
     if let Some(l) = lang {
         app.set_lang(&l);
+    }
+    if let Some((e, reopen)) = enc {
+        set_encoding(app, e, reopen);
+    }
+    if let Some(d) = app.docs.get_mut(app.active) {
+        if let Some(e) = eol {
+            d.eol = e;
+            d.buf.mark_dirty();
+        }
+        if let Some(l) = syn {
+            d.lang = Some(l);
+            d.live = None;
+            d.rich.clear();
+            d.view.rev = 0;
+        }
     }
     if langdir {
         app.open_lang_dir();
@@ -276,7 +357,7 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     let msg = if app.status.1.elapsed() < Duration::from_secs(12) { app.status.0.clone() } else { String::new() };
     let home = app.home_active;
     let mut goto = false;
-    let mut rep = None;
+    let mut enc = None;
     egui::Panel::bottom("status").frame(Frame::new().fill(p.chrome).inner_margin(Margin::symmetric(8, 2))).show(ui, |ui| {
         ui.horizontal(|ui| {
             let Some(d) = app.docs.get_mut(app.active).filter(|_| !home) else {
@@ -289,15 +370,9 @@ pub fn status(app: &mut App, ui: &mut Ui) {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 ui.visuals_mut().button_frame = false;
                 let small = |s: String| RichText::new(s).size(12.0);
-                ui.menu_button(small(d.enc.name().into()), |ui| {
-                    ui.weak(tr("Save with encoding:"));
-                    for e in textfile::Enc::ALL {
-                        if ui.selectable_label(d.enc == e, e.name()).clicked() {
-                            d.enc = e;
-                            d.buf.mark_dirty();
-                            ui.close();
-                        }
-                    }
+                ui.menu_button(small(d.enc.name()), |ui| {
+                    w::popup_style(ui);
+                    enc = encoding_menu(ui, p, d.enc);
                 });
                 ui.menu_button(small(d.eol.name().into()), |ui| {
                     for e in [textfile::Eol::CrLf, textfile::Eol::Lf, textfile::Eol::Cr] {
@@ -308,6 +383,7 @@ pub fn status(app: &mut App, ui: &mut Ui) {
                         }
                     }
                 });
+                ui.label(small(d.lang().map(|l| l.name).unwrap_or(tr("Plain text")).into()));
                 let sel = if d.buf.sel.is_empty() { String::new() } else { format!("  |  {}", trf("Sel {0}", &[&d.buf.selected().chars().count()])) };
                 let col = d.buf.lines[c.line][..c.col].chars().count() + 1;
                 if ui.add(egui::Button::new(small(format!("{}{sel}", trf("Ln {0}, Col {1}", &[&(c.line + 1), &col])))).frame(false)).clicked() {
@@ -316,13 +392,50 @@ pub fn status(app: &mut App, ui: &mut Ui) {
                 ui.label(small(trf("{0} words  {1} characters  {2} lines", &[&w, &ch, &d.buf.lines.len()])));
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(Label::new(small(msg)).truncate());
-                    rep = Some(());
                 });
             });
         });
     });
+    if let Some((e, reopen)) = enc {
+        set_encoding(app, e, reopen);
+    }
     if goto {
         app.run(Cmd::Goto, &ui.ctx().clone());
+    }
+}
+
+/// (encoding, baca ulang dari disk)
+pub fn encoding_menu(ui: &mut Ui, p: &theme::Pal, cur: textfile::Enc) -> Option<(textfile::Enc, bool)> {
+    let mut hit = None;
+    for (t, reopen) in [(tr("Save with encoding"), false), (tr("Reopen with encoding"), true)] {
+        w::submenu(ui, t, |ui| {
+            w::popup_style(ui);
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for e in textfile::Enc::UNICODE.into_iter().chain(textfile::LEGACY.iter().map(|x| textfile::Enc::Legacy(x.1))) {
+                    if w::item(ui, p, Some(cur == e), &e.name(), "", true) {
+                        hit = Some((e, reopen));
+                    }
+                }
+            });
+        });
+    }
+    hit
+}
+pub fn set_encoding(app: &mut App, e: textfile::Enc, reopen: bool) {
+    let Some(d) = app.docs.get_mut(app.active) else { return };
+    if !reopen {
+        if d.enc != e {
+            d.enc = e;
+            d.buf.mark_dirty();
+        }
+        return;
+    }
+    if d.buf.dirty() {
+        return app.say(tr("Save or undo your changes before reopening with another encoding"));
+    }
+    if let Err(x) = d.reopen_as(e) {
+        app.say(trf("Failed: {0}", &[&x]));
     }
 }
 
@@ -528,6 +641,7 @@ pub fn findbar(app: &mut App, ui: &mut Ui) {
             ui.toggle_value(&mut f.case, "Aa").on_hover_text(tr("Match case"));
             ui.toggle_value(&mut f.word, "|ab|").on_hover_text(tr("Whole word"));
             ui.toggle_value(&mut f.regex, ".*").on_hover_text(tr("Regular expression"));
+            ui.toggle_value(&mut f.ext, "\\n").on_hover_text(tr("Extended: \\n, \\t"));
             if !f.err.is_empty() {
                 ui.colored_label(p.caution, &f.err);
             } else if !f.q.is_empty() {
@@ -846,6 +960,13 @@ fn search(app: &mut App, ui: &mut Ui) {
             ui.ctx().request_repaint_after(Duration::from_millis(150));
         } else if !app.search.results.is_empty() {
             ui.weak(trf("{0} results", &[&app.search.results.len()]));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.search.with).hint_text(tr("Replace with…")).desired_width((ui.available_width() - 100.0).max(60.0)));
+        let n = app.search.results.len();
+        if ui.add_enabled(n > 0 && app.search.rx.is_none(), egui::Button::new(tr("Replace all"))).clicked() {
+            app.modal = Some(Modal::ReplaceFiles(n));
         }
     });
     let mut go = None;

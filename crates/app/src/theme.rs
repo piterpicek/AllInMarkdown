@@ -110,46 +110,67 @@ pub fn mono_bold() -> FontFamily {
     FontFamily::Name("mb".into())
 }
 
-pub fn install_fonts(ctx: &egui::Context) {
+/// Keluarga font bacaan (tampilan jadi); menu dan dialog tetap memakai Segoe UI.
+pub fn rfam(bold: bool, italic: bool) -> FontFamily {
+    FontFamily::Name(match (bold, italic) {
+        (false, false) => "r".into(),
+        (true, false) => "rb".into(),
+        (false, true) => "ri".into(),
+        (true, true) => "rbi".into(),
+    })
+}
+
+/// Mengembalikan ascent (bacaan, editor) untuk menyejajarkan font cadangan.
+pub fn install_fonts(ctx: &egui::Context, read: &str, mono: &str) -> (f32, f32) {
+    use crate::fonts;
     let mut d = FontDefinitions::empty();
-    let dir = std::env::var("WINDIR").unwrap_or("C:\\Windows".into()) + "\\Fonts\\";
-    let mut add = |key: &str, files: &[&str]| -> bool {
-        for f in files {
-            if let Ok(b) = std::fs::read(format!("{dir}{f}")) {
+    let add = |d: &mut FontDefinitions, key: &str, file: &str| -> bool {
+        match fonts::read(file) {
+            Some(b) => {
                 d.font_data.insert(key.into(), Arc::new(FontData::from_owned(b)));
-                return true;
+                true
             }
+            None => false,
         }
-        false
     };
-    let has_sym = add("sym", &["seguisym.ttf"]);
-    let set = [
-        ("p", FontFamily::Proportional, &["segoeui.ttf", "arial.ttf"][..]),
-        ("pb", FontFamily::Name("b".into()), &["segoeuib.ttf", "arialbd.ttf"][..]),
-        ("pi", FontFamily::Name("i".into()), &["segoeuii.ttf", "ariali.ttf"][..]),
-        ("pbi", FontFamily::Name("bi".into()), &["segoeuiz.ttf", "arialbi.ttf"][..]),
-        ("m", FontFamily::Monospace, &["consola.ttf", "cour.ttf"][..]),
-        ("mb", FontFamily::Name("mb".into()), &["consolab.ttf", "courbd.ttf"][..]),
-    ];
-    let mut fams = Vec::new();
-    for (k, f, files) in set {
-        let ok = add(k, files);
-        fams.push((k, f, ok));
+    let sym = add(&mut d, "sym", "seguisym.ttf");
+    let ui = fonts::get(&fonts::READ, "Segoe UI");
+    let rd = fonts::get(&fonts::READ, read);
+    let mn = fonts::get(&fonts::MONO, mono);
+    for (k, f) in [("p", ui.files[0]), ("pb", ui.files[1]), ("pi", ui.files[2]), ("pbi", ui.files[3])] {
+        add(&mut d, k, f);
     }
-    for (k, f, ok) in fams {
-        let mut v: Vec<String> = Vec::new();
-        if ok {
-            v.push(k.into());
-        }
-        if k != "p" {
-            v.push("p".into());
-        }
-        if has_sym {
+    // font bacaan sama dengan UI: pakai data yang sama
+    let rk: Vec<String> = if rd.name == ui.name {
+        ["p", "pb", "pi", "pbi"].iter().map(|s| s.to_string()).collect()
+    } else {
+        ["r", "rb", "ri", "rbi"].iter().zip(rd.files).map(|(k, f)| if add(&mut d, k, f) { k.to_string() } else { "r".into() }).collect()
+    };
+    add(&mut d, "m", mn.files[0]);
+    let mb = if add(&mut d, "mb", mn.files[1]) { "mb" } else { "m" };
+    let mut fam = |f: FontFamily, keys: &[&str]| {
+        let mut v: Vec<String> = keys.iter().map(|s| s.to_string()).collect();
+        if sym {
             v.push("sym".into());
         }
+        v.retain(|k| d.font_data.contains_key(k));
+        v.dedup();
         d.families.insert(f, v);
-    }
+    };
+    fam(FontFamily::Proportional, &["p"]);
+    fam(FontFamily::Name("b".into()), &["pb", "p"]);
+    fam(FontFamily::Name("i".into()), &["pi", "p"]);
+    fam(FontFamily::Name("bi".into()), &["pbi", "pb", "p"]);
+    fam(FontFamily::Name("r".into()), &[&rk[0], "p"]);
+    fam(FontFamily::Name("rb".into()), &[&rk[1], &rk[0], "p"]);
+    fam(FontFamily::Name("ri".into()), &[&rk[2], &rk[0], "p"]);
+    fam(FontFamily::Name("rbi".into()), &[&rk[3], &rk[1], &rk[0], "p"]);
+    fam(FontFamily::Monospace, &["m", "p"]);
+    fam(FontFamily::Name("mb".into()), &[mb, "m", "p"]);
+    let asc = |f: &str| crate::fonts::read(f).and_then(|b| crate::fonts::ascent(&b)).unwrap_or(0.0);
+    let out = (asc(rd.files[0]), asc(mn.files[0]));
     ctx.set_fonts(d);
+    out
 }
 
 pub fn apply(ctx: &egui::Context, dark: bool) {
