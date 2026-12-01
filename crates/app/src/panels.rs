@@ -322,6 +322,31 @@ pub fn status(app: &mut App, ui: &mut Ui) {
 
 /// Bilah pemberitahuan konflik berkas.
 pub fn notice(app: &mut App, ui: &mut Ui) {
+    if app.ask_default {
+        let p = theme::pal(app.st.dark);
+        let mut act = 0;
+        egui::Panel::top("askdef").frame(Frame::new().fill(p.menu_hl).inner_margin(Margin::symmetric(10, 4))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr("AllInMarkdown is not your default app for .md files."));
+                if ui.button(tr("Set as default…")).clicked() {
+                    act = 1;
+                }
+                if ui.button(tr("Not now")).clicked() {
+                    act = 2;
+                }
+                if ui.button(tr("Don't ask again")).clicked() {
+                    act = 3;
+                }
+            });
+        });
+        if act > 0 {
+            app.ask_default = false;
+            app.st.check_default &= act != 3;
+        }
+        if act == 1 {
+            app.run(Cmd::Assoc, &ui.ctx().clone());
+        }
+    }
     if app.home_active {
         return;
     }

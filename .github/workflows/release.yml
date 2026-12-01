@@ -1,0 +1,26 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Test
+        run: cargo test --locked -p aim-core -p allinmarkdown
+      - name: Build
+        shell: pwsh
+        run: ./tools/build-release.ps1
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME dist/AllInMarkdown-Setup.exe dist/SHA256SUMS.txt --title "AllInMarkdown $env:GITHUB_REF_NAME" --notes "Windows installer (per user, no administrator). Verify it with SHA256SUMS.txt."

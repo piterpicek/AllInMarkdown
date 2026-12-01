@@ -21,7 +21,7 @@ fn keys(src: &str, out: &mut BTreeSet<String>) {
 fn every_key_is_translated() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut k = BTreeSet::new();
-    for d in ["crates/app/src", "crates/core/src", "crates/core/src/pdf"] {
+    for d in ["crates/app/src", "crates/core/src", "crates/core/src/pdf", "crates/setup/src"] {
         for e in fs::read_dir(root.join(d)).unwrap().flatten() {
             let p = e.path();
             if p.extension().map(|x| x == "rs").unwrap_or(false) && !p.ends_with("i18n.rs") {

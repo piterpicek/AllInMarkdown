@@ -1,0 +1,24 @@
+[package]
+name = "allinmarkdown-setup"
+version = "0.2.0"
+edition = "2021"
+authors = ["Pandu Studio"]
+
+[[bin]]
+name = "AllInMarkdown-Setup"
+path = "src/main.rs"
+
+[dependencies]
+aim-core = { path = "../core" }
+eframe = { version = "0.37.0", default-features = false, features = ["glow"] }
+flate2 = "1.1.11"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+rfd = "0.18.0"
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+windows = { version = "0.62.2", features = ["Win32_UI_Shell", "Win32_System_Com", "Win32_Foundation"] }
+
+[build-dependencies]
+flate2 = "1.1.11"
+sha2 = "0.11.3"
+winresource = "0.1"

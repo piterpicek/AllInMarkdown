@@ -42,8 +42,11 @@ pub fn dirs(data: &Path) -> Vec<PathBuf> {
 }
 
 fn read(p: &Path) -> Option<HashMap<String, String>> {
-    let b = std::fs::read(p).ok()?;
-    let b = b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&b);
+    parse(&std::fs::read(p).ok()?)
+}
+
+fn parse(b: &[u8]) -> Option<HashMap<String, String>> {
+    let b = b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(b);
     let v: serde_json::Value = serde_json::from_slice(b).ok()?;
     Some(v.as_object()?.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
 }
@@ -68,6 +71,16 @@ pub fn list(dirs: &[PathBuf]) -> Vec<(String, String)> {
     }
     v[1..].sort();
     v
+}
+
+/// Load from memory (used by the installer).
+pub fn load_bytes(b: &[u8]) -> bool {
+    let Some(x) = parse(b) else { return false };
+    let m: Map = x.into_iter().filter(|(k, v)| !v.is_empty() && !k.starts_with('_')).map(|(k, v)| (k, &*Box::leak(v.into_boxed_str()))).collect();
+    if let Ok(mut t) = table().write() {
+        *t = m;
+    }
+    true
 }
 
 /// Load a language. Returns false when no usable file was found (English is used).

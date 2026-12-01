@@ -1,7 +1,6 @@
 //! Semua dialog.
 use crate::{
     app::{commands, App, Cmd, ConvertDlg, Modal},
-    assoc,
     panels::{self, project_root},
     store::Mode,
     theme, ui,
@@ -9,7 +8,7 @@ use crate::{
 use aim_core::{
     assets,
     i18n::{self, tr, trf},
-    repo,
+    repo, win,
 };
 use eframe::egui::{self, vec2, Key, Label, Rect, RichText, Sense, Ui};
 use std::{fs, path::PathBuf, sync::atomic::Ordering, time::Instant};
@@ -269,26 +268,8 @@ pub fn modal(app: &mut App, ctx: &egui::Context) {
             }
         }
         Modal::Assoc => {
-            let on = assoc::registered();
-            let (b, c) = ui::dialog(ctx, dark, "assoc", tr("Set as Markdown app"), 420.0, |ui| {
-                ui.label(tr("Registers AllInMarkdown for .md files of this Windows user, then opens Windows Settings where you confirm the default app."));
-                if on {
-                    ui::buttons(ui, &[tr("Register"), tr("Cancel"), tr("Remove registration")])
-                } else {
-                    ui::buttons(ui, &[tr("Register"), tr("Cancel")])
-                }
-            });
-            match pick(b, c, false) {
-                R::Ok => {
-                    let ok = assoc::register();
-                    app.say(if ok { tr("Registered. Confirm AllInMarkdown in Windows Settings.") } else { tr("Could not change the registry") });
-                }
-                R::Alt => {
-                    let ok = assoc::unregister();
-                    app.say(if ok { tr("Registration removed") } else { tr("Could not change the registry") });
-                }
-                R::Keep => app.modal = Some(Modal::Assoc),
-                R::Cancel => {}
+            if !default_app(app, ctx) {
+                app.modal = Some(Modal::Assoc);
             }
         }
         Modal::Prefs => {
@@ -348,12 +329,87 @@ fn rename(app: &mut App, root: Option<PathBuf>, f: PathBuf, n: &str) {
     app.asset_list.0 = None;
 }
 
+/// Status dan pemasangan aplikasi bawaan .md. true = tutup.
+fn default_app(app: &mut App, ctx: &egui::Context) -> bool {
+    app.assoc.poll();
+    ctx.request_repaint_after(std::time::Duration::from_millis(1600));
+    let dark = app.st.dark;
+    let p = theme::pal(dark);
+    let exe = std::env::current_exe().unwrap_or_default();
+    let mine = app.assoc.registered.as_ref().map(|r| win::same_file(r, &exe)).unwrap_or(false);
+    let other = app.assoc.registered.clone().filter(|_| !mine);
+    let mut act = 0;
+    let (b, c) = ui::dialog(ctx, dark, "assoc", tr("Default app for Markdown"), 500.0, |ui| {
+        ui::group(ui, p, tr("Status"), |ui| {
+            let mark = |ui: &mut Ui, ok: bool, t: String| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(if ok { p.tip } else { p.caution }, if ok { "✔" } else { "✖" });
+                    ui.label(t);
+                });
+            };
+            mark(ui, mine, if mine { tr("Registered with Windows").into() } else if other.is_some() { tr("Registered from another location").into() } else { tr("Not registered with Windows").into() });
+            if let Some(o) = &other {
+                ui.add(Label::new(RichText::new(o.display().to_string()).weak()).truncate());
+            }
+            egui::Grid::new("exts").num_columns(3).spacing(vec2(14.0, 5.0)).show(ui, |ui| {
+                for (e, n, me) in &app.assoc.exts {
+                    ui.colored_label(if *me { p.tip } else { p.muted }, if *me { "✔" } else { "—" });
+                    ui.label(RichText::new(*e).monospace());
+                    ui.label(n.clone().unwrap_or_else(|| tr("no default app").into()));
+                    ui.end_row();
+                }
+            });
+        });
+        ui::group(ui, p, tr("Install"), |ui| {
+            ui.label(tr("Step 1: register AllInMarkdown for this Windows user (no administrator needed)."));
+            ui.horizontal(|ui| {
+                if ui.button(if mine { tr("Repair registration") } else { tr("Register") }).clicked() {
+                    act = 1;
+                }
+                if app.assoc.registered.is_some() && ui.button(tr("Remove registration")).clicked() {
+                    act = 2;
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(tr("Step 2: Windows 11 only lets you choose the default app yourself. Use either way:"));
+            ui.horizontal(|ui| {
+                if ui.add_enabled(mine, egui::Button::new(tr("Windows Settings…"))).on_hover_text(tr("Opens Default apps > AllInMarkdown; choose .md there")).clicked() {
+                    act = 3;
+                }
+                if ui.add_enabled(mine, egui::Button::new(tr("Open with…"))).on_hover_text(tr("Choose AllInMarkdown, then Always")).clicked() {
+                    act = 4;
+                }
+            });
+        });
+        ui.checkbox(&mut app.st.check_default, tr("Check at startup"));
+        ui::buttons(ui, &[tr("Close")])
+    });
+    let ok = match act {
+        1 => win::register(&exe),
+        2 => win::unregister(),
+        3 => win::open_default_apps(),
+        4 => win::open_with(".md"),
+        _ => true,
+    };
+    if act > 0 {
+        app.assoc.at = None;
+        if !ok {
+            app.say(tr("Could not change the registry"));
+        }
+    }
+    if app.assoc.exts.first().map(|e| e.2).unwrap_or(false) {
+        app.ask_default = false;
+    }
+    b.is_some() || c
+}
+
 /// Preferensi; perubahan langsung berlaku. true = tutup.
 fn prefs(app: &mut App, ctx: &egui::Context) -> bool {
     let p = theme::pal(app.st.dark);
     let dark = app.st.dark;
     let mut lang = None;
     let mut open = false;
+    let mut assoc = false;
     let (b, c) = ui::dialog(ctx, dark, "prefs", tr("Preferences"), 430.0, |ui| {
         let row = |ui: &mut Ui, t: &str, f: &mut dyn FnMut(&mut Ui)| {
             ui.horizontal(|ui| {
@@ -388,6 +444,12 @@ fn prefs(app: &mut App, ctx: &egui::Context) -> bool {
             });
             ui.weak(tr("View for new and opened documents"));
             ui.checkbox(&mut app.st.autosave, tr("Autosave"));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut app.st.check_default, tr("Check the default .md app at startup"));
+                if ui.button(tr("Set…")).clicked() {
+                    assoc = true;
+                }
+            });
             ui.checkbox(&mut app.st.sidebar, tr("Show side panel"));
         });
         ui::group(ui, p, tr("Appearance"), |ui| {
@@ -417,6 +479,10 @@ fn prefs(app: &mut App, ctx: &egui::Context) -> bool {
     }
     if open {
         app.open_lang_dir();
+    }
+    if assoc {
+        app.run(Cmd::Assoc, ctx);
+        return true;
     }
     b.is_some() || c
 }

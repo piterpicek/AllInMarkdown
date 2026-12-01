@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/app"]
+members = ["crates/core", "crates/app", "crates/setup"]
+default-members = ["crates/core", "crates/app"]
 exclude = ["plugins-draft"]
 
 [profile.dev]

@@ -38,6 +38,8 @@ pub struct Store {
     pub sidebar: bool,
     pub side_tab: u8,
     pub autosave: bool,
+    /// periksa saat mulai apakah aplikasi ini bawaan .md
+    pub check_default: bool,
     pub mode: Mode,
     pub workspace: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
@@ -49,7 +51,7 @@ pub struct Store {
 }
 impl Default for Store {
     fn default() -> Self {
-        Store { ver: 2, lang: "en".into(), dark: false, size: 14.0, wrap: true, numbers: true, whitespace: false, sidebar: false, side_tab: 0, autosave: false, mode: Mode::Live, workspace: None, recent: vec![], recent_dirs: vec![], docs: vec![], active: 0, split: 0.5, win: None }
+        Store { ver: 2, lang: "en".into(), dark: false, size: 14.0, wrap: true, numbers: true, whitespace: false, sidebar: false, side_tab: 0, autosave: false, check_default: true, mode: Mode::Live, workspace: None, recent: vec![], recent_dirs: vec![], docs: vec![], active: 0, split: 0.5, win: None }
     }
 }
 

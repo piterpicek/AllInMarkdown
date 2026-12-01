@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod assoc;
 mod buffer;
 mod dialogs;
 mod doc;
@@ -21,40 +20,13 @@ mod ui;
 
 use eframe::egui;
 
-/// Ikon kecil digambar langsung: lembar dengan "M↓".
 fn icon() -> egui::IconData {
-    const N: usize = 64;
-    let mut px = vec![0u8; N * N * 4];
-    let mut put = |x: usize, y: usize, c: [u8; 3]| {
-        if x < N && y < N {
-            px[(y * N + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-        }
-    };
-    for y in 8..56 {
-        for x in 2..62 {
-            put(x, y, [9, 105, 218]);
-        }
-    }
-    for y in 20..45 {
-        for t in 0..5 {
-            put(10 + t, y, [255; 3]);
-            put(31 + t, y, [255; 3]);
-            put(48 + t, y.min(36), [255; 3]);
-        }
-        let d = (y - 20) / 2;
-        if d < 9 {
-            for t in 0..5 {
-                put(12 + d + t, y, [255; 3]);
-                put(29 - d + t, y, [255; 3]);
-            }
-        }
-    }
-    for k in 0..9 {
-        for x in (42 + k)..(59 - k) {
-            put(x, 36 + k, [255; 3]);
-        }
-    }
-    egui::IconData { rgba: px, width: N as u32, height: N as u32 }
+    image::load_from_memory(include_bytes!("../icon64.png"))
+        .map(|i| {
+            let i = i.to_rgba8();
+            egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
+        })
+        .unwrap_or_default()
 }
 
 fn main() -> eframe::Result {

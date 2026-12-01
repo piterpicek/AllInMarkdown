@@ -156,7 +156,7 @@ pub fn commands() -> Vec<(Cmd, &'static str, Option<KeyboardShortcut>)> {
         (PrevTab, "Previous tab", Some(KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab))),
         (NextTab, "Next tab", Some(KeyboardShortcut::new(Modifiers::CTRL, Key::Tab))),
         (Prefs, "Preferences…", None),
-        (Assoc, "Set as Markdown app…", None),
+        (Assoc, "Default app for .md…", None),
         (About, "About", None),
     ]
 }
@@ -198,6 +198,37 @@ pub enum Modal {
     Prefs,
     Assoc,
     Convert(ConvertDlg),
+}
+
+/// Status aplikasi bawaan, disegarkan berkala selama dialognya terbuka.
+#[derive(Default)]
+pub struct AssocState {
+    pub at: Option<Instant>,
+    pub registered: Option<PathBuf>,
+    /// (ekstensi, nama aplikasi bawaan, apakah aplikasi ini)
+    pub exts: Vec<(&'static str, Option<String>, bool)>,
+}
+impl AssocState {
+    pub fn poll(&mut self) {
+        if self.at.map(|t| t.elapsed() < Duration::from_millis(1500)).unwrap_or(false) {
+            return;
+        }
+        self.at = Some(Instant::now());
+        use aim_core::win;
+        let exe = std::env::current_exe().unwrap_or_default();
+        self.registered = win::registered_exe();
+        self.exts = win::EXTS
+            .iter()
+            .map(|e| {
+                let d = win::default_app(e);
+                let me = d.as_ref().map(|d| win::same_file(&d.0, &exe)).unwrap_or(false);
+                (*e, d.map(|d| d.1), me)
+            })
+            .collect();
+    }
+}
+pub fn is_default_md() -> bool {
+    std::env::current_exe().map(|e| aim_core::win::is_default(".md", &e)).unwrap_or(false)
 }
 
 pub struct ConvertDlg {
@@ -261,6 +292,8 @@ pub struct App {
     pub asset_list: (Option<Instant>, Vec<PathBuf>),
     pub conv: Option<ConvRun>,
     pub langs: Vec<(String, String)>,
+    pub assoc: AssocState,
+    pub ask_default: bool,
     uid: u64,
     theme_set: Option<bool>,
     last_poll: Instant,
@@ -296,6 +329,8 @@ impl App {
             asset_filter: String::new(),
             asset_list: (None, vec![]),
             conv: None,
+            assoc: AssocState::default(),
+            ask_default: st.check_default && !is_default_md(),
             langs: aim_core::i18n::list(&aim_core::i18n::dirs(&store::dir())),
             // unik lintas sesi agar berkas cadangan tidak saling menimpa
             uid: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1),
@@ -934,7 +969,10 @@ impl App {
                 self.langs = aim_core::i18n::list(&aim_core::i18n::dirs(&store::dir()));
                 self.modal = Some(Modal::Prefs);
             }
-            Assoc => self.modal = Some(Modal::Assoc),
+            Assoc => {
+                self.assoc.at = None;
+                self.modal = Some(Modal::Assoc);
+            }
             NextTab | PrevTab => {
                 if !self.docs.is_empty() {
                     let n = self.docs.len();

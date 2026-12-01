@@ -1,7 +1,10 @@
 fn main() {
     println!("cargo:rerun-if-changed=icon.ico");
+    println!("cargo:rerun-if-changed=doc.ico");
     let mut r = winresource::WindowsResource::new();
-    r.set_icon("icon.ico")
+    // ikon pertama = EXE dan shortcut, kedua = dokumen .md
+    r.set_icon_with_id("icon.ico", "1")
+        .set_icon_with_id("doc.ico", "2")
         .set("ProductName", "AllInMarkdown")
         .set("FileDescription", "AllInMarkdown - Markdown reader and editor")
         .set("CompanyName", "Pandu Studio")
