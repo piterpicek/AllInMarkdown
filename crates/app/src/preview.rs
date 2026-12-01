@@ -501,7 +501,8 @@ fn para(ui: &mut Ui, cx: &mut Ctx, tree: &Tree, v: &[Inl], size: f32, bold: bool
                 Al::Center => egui::Layout::top_down(Align::Center),
                 Al::Right => egui::Layout::top_down(Align::RIGHT),
             };
-            ui.with_layout(layout, |ui| {
+            // tinggi awal kecil: with_layout memakai seluruh sisa tinggi lalu gambar rata bawah
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 1.0), layout, |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 for i in g {
                     if let Inl::Img { url, alt, w, h, link, .. } = i {
