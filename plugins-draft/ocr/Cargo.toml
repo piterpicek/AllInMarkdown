@@ -1,0 +1,10 @@
+[package]
+name = "aim-ocr"
+version = "0.1.0"
+edition = "2021"
+description = "Mesin OCR mandiri: layout halaman + jaringan konvolusi CTC, murni Rust"
+
+[dependencies]
+matrixmultiply = "0.3"
+rayon = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
