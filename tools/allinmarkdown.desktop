@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AllInMarkdown
+GenericName=Markdown Editor
+Comment=Markdown reader and editor by Pandu Studio
+Comment[id]=Pembaca dan editor Markdown dari Pandu Studio
+Exec=allinmarkdown %F
+Icon=allinmarkdown
+Terminal=false
+Categories=Office;TextEditor;Utility;
+MimeType=text/markdown;text/x-markdown;text/plain;
+StartupWMClass=allinmarkdown

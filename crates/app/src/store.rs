@@ -1,4 +1,4 @@
-//! Pengaturan dan sesi (disimpan di %APPDATA%\AllInMarkdown).
+//! Pengaturan dan sesi (folder data pengguna tiap sistem operasi).
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -66,7 +66,7 @@ pub fn dir() -> PathBuf {
     if let Ok(d) = std::env::var("AIM_DATA") {
         return d.into();
     }
-    PathBuf::from(std::env::var("APPDATA").unwrap_or(".".into())).join("AllInMarkdown")
+    aim_core::platform::data_dir()
 }
 pub fn backup_dir() -> PathBuf {
     dir().join("backup")

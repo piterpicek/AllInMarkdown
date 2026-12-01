@@ -111,7 +111,7 @@ impl Doc {
             ed: Editor::focused(),
             view: View::default(),
             enc: Enc::Utf8,
-            eol: Eol::CrLf,
+            eol: if cfg!(windows) { Eol::CrLf } else { Eol::Lf },
             mtime: None,
             mode,
             live: None,

@@ -108,5 +108,6 @@ def ico(f, name):
 if __name__ == '__main__':
     ico(app, 'icon.ico')
     ico(doc, 'doc.ico')
-    with open(os.path.join(APP, 'icon64.png'), 'wb') as h:
-        h.write(png(app, 64))
+    for n in (64, 256, 1024):
+        with open(os.path.join(APP, 'icon%d.png' % n), 'wb') as h:
+            h.write(png(app, n))

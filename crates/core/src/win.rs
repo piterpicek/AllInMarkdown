@@ -92,7 +92,7 @@ pub fn delete_value(sub: &str, name: &str) -> bool {
 // ---------------- asosiasi berkas
 
 pub const PROG: &str = "AllInMarkdown.Document";
-pub const EXTS: [&str; 4] = [".md", ".markdown", ".mdown", ".mkd"];
+pub use crate::platform::EXTS;
 const CAP: &str = "AllInMarkdown\\Capabilities";
 const APP: &str = "Classes\\Applications\\AllInMarkdown.exe";
 
@@ -170,10 +170,7 @@ pub fn default_app(ext: &str) -> Option<(PathBuf, String)> {
     Some((exe, name))
 }
 
-pub fn same_file(a: &Path, b: &Path) -> bool {
-    let k = |p: &Path| std::fs::canonicalize(p).unwrap_or(p.into()).to_string_lossy().to_lowercase();
-    k(a) == k(b)
-}
+pub use crate::platform::same_file;
 
 pub fn is_default(ext: &str, exe: &Path) -> bool {
     default_app(ext).map(|d| same_file(&d.0, exe)).unwrap_or(false)

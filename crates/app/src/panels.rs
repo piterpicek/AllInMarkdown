@@ -20,12 +20,11 @@ use std::{
 // ---------------- sistem
 
 pub fn reveal(p: &Path) {
-    use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", p.display())).spawn();
+    aim_core::platform::reveal(p);
 }
-/// Buka berkas gambar/folder dengan aplikasi bawaan Windows.
+/// Buka berkas gambar/folder dengan aplikasi bawaan sistem.
 pub fn shell_open(p: &Path) {
-    let _ = std::process::Command::new("explorer").arg(p).spawn();
+    aim_core::platform::open(p);
 }
 
 fn shortcut(ui: &Ui, s: &Option<egui::KeyboardShortcut>) -> String {
@@ -52,6 +51,7 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
                 let Some((_, n, s)) = cmds.iter().find(|x| x.0 == c) else { return };
                 let sc = match shown_key(c) {
                     "" => shortcut(ui, s),
+                    k if cfg!(target_os = "macos") => k.replace("Ctrl+", "⌘").replace("Alt+", "⌥").replace("Shift+", "⇧"),
                     k => k.to_string(),
                 };
                 let en = match c {
@@ -819,9 +819,9 @@ fn files(app: &mut App, ui: &mut Ui) {
             it(ui, tr("Insert into document"), f.into(), 8);
         }
         it(ui, tr("Rename…"), f.into(), 3);
-        it(ui, tr("Delete (to Recycle Bin)…"), f.into(), 4);
+        it(ui, tr("Delete (to trash)…"), f.into(), 4);
         w::sep(ui, p);
-        it(ui, tr("Show in Explorer"), f.into(), 5);
+        it(ui, tr("Show in folder"), f.into(), 5);
         it(ui, tr("Copy path"), f.into(), 6);
     };
     head.context_menu(|ui| menu(ui, &ws, true, &mut act));
@@ -1052,7 +1052,7 @@ fn asset_panel(app: &mut App, ui: &mut Ui) {
                 }
             });
             let gk: Vec<_> = r.unused.iter().filter(|u| assets::is_image(u)).collect();
-            if !gk.is_empty() && ui.button(trf("Move {0} unused assets to Recycle Bin", &[&gk.len()])).clicked() {
+            if !gk.is_empty() && ui.button(trf("Move {0} unused assets to trash", &[&gk.len()])).clicked() {
                 clean = true;
             }
         });
@@ -1094,7 +1094,7 @@ fn asset_panel(app: &mut App, ui: &mut Ui) {
                 act = Some((f.clone(), 8));
             }
             re.on_hover_text(format!("{n}\n{}", tr("Click to insert"))).context_menu(|ui| {
-                for (t, k) in [(tr("Insert into document"), 8), (tr("Rename + update references…"), 3), (tr("Delete (to Recycle Bin)…"), 4), (tr("Open"), 10), (tr("Show in Explorer"), 5)] {
+                for (t, k) in [(tr("Insert into document"), 8), (tr("Rename + update references…"), 3), (tr("Delete (to trash)…"), 4), (tr("Open"), 10), (tr("Show in folder"), 5)] {
                     if w::item(ui, p, None, t, "", true) {
                         act = Some((f.clone(), k));
                     }
@@ -1107,7 +1107,7 @@ fn asset_panel(app: &mut App, ui: &mut Ui) {
             let v: Vec<PathBuf> = r.unused.into_iter().filter(|u| assets::is_image(u)).collect();
             let n = v.len();
             match trash::delete_all(&v) {
-                Ok(_) => app.say(trf("{0} assets moved to Recycle Bin", &[&n])),
+                Ok(_) => app.say(trf("{0} assets moved to trash", &[&n])),
                 Err(e) => app.say(trf("Could not delete: {0}", &[&e])),
             }
             app.asset_list.0 = None;

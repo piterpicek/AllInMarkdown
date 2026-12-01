@@ -49,7 +49,12 @@ pub fn project_root(file: &Path, workspace: Option<&Path>) -> PathBuf {
 /// Jalur relatif dari folder `from` ke `to`, memakai garis miring.
 pub fn relative(from: &Path, to: &Path) -> Option<String> {
     let (a, b): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
-    let same = |x: &Component, y: &Component| x.as_os_str().to_string_lossy().to_lowercase() == y.as_os_str().to_string_lossy().to_lowercase();
+    // Linux membedakan huruf besar/kecil pada nama berkas
+    let f = |c: &Component| {
+        let s = c.as_os_str().to_string_lossy().into_owned();
+        if cfg!(target_os = "linux") { s } else { s.to_lowercase() }
+    };
+    let same = |x: &Component, y: &Component| f(x) == f(y);
     let k = a.iter().zip(&b).take_while(|(x, y)| same(x, y)).count();
     if k == 0 {
         return None;
@@ -285,7 +290,14 @@ pub fn walk(root: &Path, f: &mut dyn FnMut(&Path)) {
 }
 
 fn key(p: &Path) -> String {
-    clean(p).to_string_lossy().to_lowercase().replace('\\', "/")
+    let s = clean(p).to_string_lossy().into_owned();
+    if cfg!(windows) {
+        s.to_lowercase().replace('\\', "/")
+    } else if cfg!(target_os = "macos") {
+        s.to_lowercase()
+    } else {
+        s
+    }
 }
 
 /// Periksa tautan rusak dan aset yang tak dirujuk.

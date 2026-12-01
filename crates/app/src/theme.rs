@@ -123,11 +123,16 @@ pub fn rfam(bold: bool, italic: bool) -> FontFamily {
 /// Mengembalikan ascent (bacaan, editor) untuk menyejajarkan font cadangan.
 pub fn install_fonts(ctx: &egui::Context, read: &str, mono: &str) -> (f32, f32) {
     use crate::fonts;
-    let mut d = FontDefinitions::empty();
+    // di luar Windows, font bawaan egui menjadi cadangan bila sistem minim font
+    let mut d = if cfg!(windows) { FontDefinitions::empty() } else { FontDefinitions::default() };
+    let spare: Vec<String> = d.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let spare_mono: Vec<String> = d.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
     let add = |d: &mut FontDefinitions, key: &str, file: &str| -> bool {
         match fonts::read(file) {
-            Some(b) => {
-                d.font_data.insert(key.into(), Arc::new(FontData::from_owned(b)));
+            Some((b, i)) => {
+                let mut f = FontData::from_owned(b);
+                f.index = i;
+                d.font_data.insert(key.into(), Arc::new(f));
                 true
             }
             None => false,
@@ -153,6 +158,11 @@ pub fn install_fonts(ctx: &egui::Context, read: &str, mono: &str) -> (f32, f32) 
         if sym {
             v.push("sym".into());
         }
+        let mono = matches!(&f, FontFamily::Monospace) || matches!(&f, FontFamily::Name(n) if n.as_ref() == "mb");
+        if mono && !v.iter().any(|k| k.starts_with('m') && d.font_data.contains_key(k)) {
+            v.splice(0..0, spare_mono.iter().cloned());
+        }
+        v.extend(spare.iter().cloned());
         v.retain(|k| d.font_data.contains_key(k));
         v.dedup();
         d.families.insert(f, v);
@@ -167,7 +177,7 @@ pub fn install_fonts(ctx: &egui::Context, read: &str, mono: &str) -> (f32, f32) 
     fam(FontFamily::Name("rbi".into()), &[&rk[3], &rk[1], &rk[0], "p"]);
     fam(FontFamily::Monospace, &["m", "p"]);
     fam(FontFamily::Name("mb".into()), &[mb, "m", "p"]);
-    let asc = |f: &str| crate::fonts::read(f).and_then(|b| crate::fonts::ascent(&b)).unwrap_or(0.0);
+    let asc = |f: &str| crate::fonts::read(f).and_then(|(b, i)| crate::fonts::ascent_at(&b, i)).unwrap_or(0.0);
     let out = (asc(rd.files[0]), asc(mn.files[0]));
     ctx.set_fonts(d);
     out

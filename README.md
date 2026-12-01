@@ -1,6 +1,6 @@
 # AllInMarkdown
 
-A native Markdown reader and editor for Windows, written in Rust with egui. No WebView2, no Electron, 100% offline.
+A native Markdown reader and editor for Windows, Linux, ChromeOS and macOS, written in Rust with egui. No WebView2, no Electron, 100% offline.
 
 Idea and development: **Pandu Studio** · [Bahasa Indonesia](#bahasa-indonesia)
 
@@ -20,6 +20,18 @@ Idea and development: **Pandu Studio** · [Bahasa Indonesia](#bahasa-indonesia)
 - **Default `.md` app**: *Settings → Default app for .md…* shows which program opens `.md`, registers AllInMarkdown, and opens the Windows page where you choose it (Windows 11 only lets the user choose).
 
 ## Install
+
+Download from Releases.
+
+| System | File | How |
+| --- | --- | --- |
+| Windows 10/11 | `AllInMarkdown-Setup.exe` | Run it |
+| Debian, Ubuntu | `allinmarkdown_*_amd64.deb` or `_arm64.deb` | `sudo apt install ./allinmarkdown_*.deb` |
+| ChromeOS | the same `.deb` (`amd64` for Intel/AMD, `arm64` for ARM) | Turn on *Settings → Developers → Linux*, then double-click the file in Files |
+| Other Linux | `AllInMarkdown-*-linux-*.tar.gz` | Unpack and run `bin/allinmarkdown` (glibc 2.35+) |
+| macOS 11+ | `AllInMarkdown-*-macos-universal.dmg` | Drag to Applications. First start: right-click → Open, or *System Settings → Privacy & Security → Open Anyway* (the app is not notarized) |
+
+### Windows
 
 Run `AllInMarkdown-Setup.exe` (see Releases). It installs for the current user only, without administrator rights:
 
@@ -68,7 +80,7 @@ The English text is built into the program, so a missing or broken file never ca
 │   ├── app/             # egui application
 │   └── setup/           # per-user installer
 ├── translate/           # en.json, id.json
-├── tools/               # release build, icons
+├── tools/               # release builds and packages, icons
 └── plugins-draft/       # OCR draft for a future plugin, not built
 ```
 
@@ -99,7 +111,7 @@ Implement the `Converter` trait in `crates/core/src/convert.rs` and register it 
 
 ## Bahasa Indonesia
 
-Pembaca dan editor Markdown native untuk Windows, 100% offline. Ide dan pengembangan: **Pandu Studio**.
+Pembaca dan editor Markdown native untuk Windows, Linux, ChromeOS, dan macOS, 100% offline. Ide dan pengembangan: **Pandu Studio**.
 
 Tampilan utama adalah **Langsung**: dokumen tampil jadi, klik blok mana pun untuk menyuntingnya. Panel samping dibuka lewat strip tipis di kiri. Bahasa dipilih di *Settings → Language*; berkasnya ada di folder `translate/`. Bila berkas bahasa hilang, aplikasi tetap berjalan dengan bahasa Inggris bawaan. Pasang lewat `AllInMarkdown-Setup.exe` (tanpa administrator); status dan pemasangan aplikasi default `.md` ada di *Pengaturan → Aplikasi default .md…*.
 

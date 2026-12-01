@@ -8,7 +8,7 @@ use crate::{
 use aim_core::{
     assets,
     i18n::{self, tr, trf},
-    repo, win,
+    platform as win, repo,
 };
 use eframe::egui::{self, vec2, Key, Label, Rect, RichText, Sense, Ui};
 use std::{fs, path::PathBuf, sync::atomic::Ordering, time::Instant};
@@ -241,13 +241,13 @@ pub fn modal(app: &mut App, ctx: &egui::Context) {
         }
         Modal::Delete(f) => {
             let (b, c) = ui::dialog(ctx, dark, "delete", tr("Delete?"), 400.0, |ui| {
-                ui.label(trf("Move \"{0}\" to the Recycle Bin?", &[&f.file_name().unwrap_or_default().to_string_lossy()]));
+                ui.label(trf("Move \"{0}\" to the trash?", &[&f.file_name().unwrap_or_default().to_string_lossy()]));
                 ui::buttons(ui, &[tr("Delete"), tr("Cancel")])
             });
             match pick(b, c, false) {
                 R::Ok => {
                     match trash::delete(&f) {
-                        Ok(_) => app.say(tr("Moved to Recycle Bin")),
+                        Ok(_) => app.say(tr("Moved to trash")),
                         Err(e) => app.say(trf("Could not delete: {0}", &[&e])),
                     }
                     app.tree.refresh();
@@ -376,10 +376,11 @@ fn default_app(app: &mut App, ctx: &egui::Context) -> bool {
                     ui.label(t);
                 });
             };
-            mark(ui, mine, if mine { tr("Registered with Windows").into() } else if other.is_some() { tr("Registered from another location").into() } else { tr("Not registered with Windows").into() });
+            mark(ui, mine, if mine { tr("Registered with the system").into() } else if other.is_some() { tr("Registered from another location").into() } else { tr("Not registered with the system").into() });
             if let Some(o) = &other {
                 ui.add(Label::new(RichText::new(o.display().to_string()).weak()).truncate());
             }
+            if win::OS != win::Os::Mac {
             egui::Grid::new("exts").num_columns(3).spacing(vec2(14.0, 5.0)).show(ui, |ui| {
                 for (e, n, me) in &app.assoc.exts {
                     ui.colored_label(if *me { p.tip } else { p.muted }, if *me { "✔" } else { "—" });
@@ -388,27 +389,47 @@ fn default_app(app: &mut App, ctx: &egui::Context) -> bool {
                     ui.end_row();
                 }
             });
+            }
         });
         ui::group(ui, p, tr("Install"), |ui| {
-            ui.label(tr("Step 1: register AllInMarkdown for this Windows user (no administrator needed)."));
+            match win::OS {
+                win::Os::Windows => {
+                    ui.label(tr("Step 1: register AllInMarkdown for this Windows user (no administrator needed)."));
+                }
+                win::Os::Linux => {
+                    ui.label(tr("Sets AllInMarkdown as the default app for Markdown files of this user."));
+                }
+                win::Os::Mac => {
+                    ui.label(tr("In Finder: select a .md file, File > Get Info > Open with > AllInMarkdown > Change All."));
+                }
+            }
             ui.horizontal(|ui| {
-                if ui.button(if mine { tr("Repair registration") } else { tr("Register") }).clicked() {
+                if win::OS == win::Os::Linux {
+                    if ui.button(tr("Set as default…")).clicked() {
+                        act = 1;
+                    }
+                } else if ui.button(if mine { tr("Repair registration") } else { tr("Register") }).clicked() {
                     act = 1;
                 }
-                if app.assoc.registered.is_some() && ui.button(tr("Remove registration")).clicked() {
+                if win::OS == win::Os::Windows && app.assoc.registered.is_some() && ui.button(tr("Remove registration")).clicked() {
                     act = 2;
                 }
-            });
-            ui.add_space(4.0);
-            ui.label(tr("Step 2: Windows 11 only lets you choose the default app yourself. Use either way:"));
-            ui.horizontal(|ui| {
-                if ui.add_enabled(mine, egui::Button::new(tr("Windows Settings…"))).on_hover_text(tr("Opens Default apps > AllInMarkdown; choose .md there")).clicked() {
-                    act = 3;
-                }
-                if ui.add_enabled(mine, egui::Button::new(tr("Open with…"))).on_hover_text(tr("Choose AllInMarkdown, then Always")).clicked() {
+                if win::OS == win::Os::Mac && ui.button(tr("Show a .md file in Finder")).clicked() {
                     act = 4;
                 }
             });
+            if win::OS == win::Os::Windows {
+                ui.add_space(4.0);
+                ui.label(tr("Step 2: Windows 11 only lets you choose the default app yourself. Use either way:"));
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(mine, egui::Button::new(tr("Windows Settings…"))).on_hover_text(tr("Opens Default apps > AllInMarkdown; choose .md there")).clicked() {
+                        act = 3;
+                    }
+                    if ui.add_enabled(mine, egui::Button::new(tr("Open with…"))).on_hover_text(tr("Choose AllInMarkdown, then Always")).clicked() {
+                        act = 4;
+                    }
+                });
+            }
         });
         ui.checkbox(&mut app.st.check_default, tr("Check at startup"));
         ui::buttons(ui, &[tr("Close")])
@@ -489,9 +510,13 @@ fn prefs(app: &mut App, ctx: &egui::Context) -> bool {
             for (t, list, k) in [(tr("Reading font"), &crate::fonts::READ[..], 0), (tr("Editor font"), &crate::fonts::MONO[..], 1)] {
                 row(ui, t, &mut |ui| {
                     let cur = if k == 0 { app.st.font_read.clone() } else { app.st.font_mono.clone() };
-                    egui::ComboBox::from_id_salt(("font", k)).width(190.0).selected_text(cur.as_str()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("font", k)).width(190.0).selected_text(crate::fonts::READ.iter().chain(&crate::fonts::MONO).find(|x| x.name == cur).map(|x| crate::fonts::label(x.name)).unwrap_or(cur.as_str())).show_ui(ui, |ui| {
                         for n in crate::fonts::installed(list) {
-                            let label = if n == "Courier New" { format!("{n} (Notepad++)") } else if n == "Consolas" && k == 1 { format!("{n} (VS Code)") } else { n.to_string() };
+                            let label = match crate::fonts::label(n) {
+                                "Courier New" => "Courier New (Notepad++)".to_string(),
+                                "Consolas" => "Consolas (VS Code)".into(),
+                                x => x.to_string(),
+                            };
                             if ui.selectable_label(cur == n, label).clicked() {
                                 if k == 0 { app.st.font_read = n.into() } else { app.st.font_mono = n.into() }
                                 let a = theme::install_fonts(ui.ctx(), &app.st.font_read, &app.st.font_mono);

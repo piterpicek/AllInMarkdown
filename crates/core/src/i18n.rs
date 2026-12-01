@@ -36,6 +36,10 @@ pub fn dirs(data: &Path) -> Vec<PathBuf> {
         if let Some(d) = exe.ancestors().skip(1).take(4).map(|a| a.join("translate")).find(|d| d.is_dir()) {
             v.push(d);
         }
+        // Linux: /usr/bin -> /usr/share; macOS: Contents/MacOS -> Contents/Resources
+        if let Some(b) = exe.parent().and_then(|p| p.parent()) {
+            v.extend([b.join("share/allinmarkdown/translate"), b.join("Resources/translate")].into_iter().filter(|d| d.is_dir()));
+        }
     }
     v.push(data.join("translate"));
     v

@@ -1,26 +1,168 @@
 name: release
 
+# Tag v* membangun semua sistem lalu menerbitkan Release.
+# Cabang ci/** membangun dan menguji Linux + macOS saja, tanpa menerbitkan.
 on:
   push:
     tags: ['v*']
+    branches: ['ci/**']
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
 
 jobs:
   windows:
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update
-      - name: Test
-        run: cargo test --locked -p aim-core -p allinmarkdown
-      - name: Build
-        shell: pwsh
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo test --locked -p aim-core -p allinmarkdown
+      - shell: pwsh
         run: ./tools/build-release.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/AllInMarkdown-Setup.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 8
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static xvfb imagemagick x11-utils libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcursor1 fonts-dejavu-core fonts-noto-cjk desktop-file-utils
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+      - name: Test
+        run: cargo test --release --locked --target x86_64-unknown-linux-gnu -p aim-core -p allinmarkdown
+      - name: Build
+        run: |
+          for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            cargo build --release --locked --target $t -p allinmarkdown -p aim-core
+          done
+      - name: Package
+        run: |
+          bash tools/package-linux.sh x86_64-unknown-linux-gnu amd64
+          bash tools/package-linux.sh aarch64-unknown-linux-gnu arm64
+          desktop-file-validate tools/allinmarkdown.desktop
+      - name: Check ARM binary
+        run: qemu-aarch64-static -L /usr/aarch64-linux-gnu target/aarch64-unknown-linux-gnu/release/AllInMarkdown --version
+      - name: Install the package and open a document
+        run: |
+          sudo apt-get install -yq ./dist/allinmarkdown_*_amd64.deb
+          allinmarkdown --version
+          mkdir -p shots && cp README.md /tmp/uji.md
+          allinmd-cli fixtures/t.pdf -o /tmp/pdf && test -s /tmp/pdf/t.md && ls /tmp/pdf/assets
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
+            allinmarkdown /tmp/uji.md & p=$!
+            sleep 14
+            import -window root shots/linux.png
+            kill -0 $p
+            # instans kedua meneruskan berkas lalu keluar
+            cp README.md /tmp/kedua.md
+            timeout 15 allinmarkdown /tmp/kedua.md
+            sleep 12
+            import -window root shots/linux2.png
+            kill -0 $p && kill $p'
+          cat ~/.config/AllInMarkdown/settings.json
+          grep -q '/tmp/uji.md' ~/.config/AllInMarkdown/settings.json
+          grep -q '/tmp/kedua.md' ~/.config/AllInMarkdown/settings.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-shots
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 8
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Test
+        run: cargo test --release --locked --target aarch64-apple-darwin -p aim-core
+      - name: Build
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target $t -p allinmarkdown -p aim-core
+          done
+      - name: Package
+        run: bash tools/package-macos.sh
+      - name: Install the app and open a document from Finder
+        run: |
+          mkdir -p shots && cp README.md /tmp/uji.md
+          vol=$(hdiutil attach -nobrowse dist/*.dmg | sed -n 's/.*\(\/Volumes\/.*\)/\1/p' | tail -1)
+          cp -R "$vol/AllInMarkdown.app" /Applications/
+          hdiutil detach "$vol"
+          /Applications/AllInMarkdown.app/Contents/MacOS/AllInMarkdown --version
+          /Applications/AllInMarkdown.app/Contents/MacOS/allinmd-cli fixtures/t.pdf -o /tmp/pdf && test -s /tmp/pdf/t.md
+          # dibuka lewat Apple Event, bukan argumen
+          open -a /Applications/AllInMarkdown.app /tmp/uji.md
+          sleep 25
+          screencapture -x shots/macos.png || true
+          pgrep -x AllInMarkdown
+          cat "$HOME/Library/Application Support/AllInMarkdown/settings.json"
+          grep -q 'uji.md' "$HOME/Library/Application Support/AllInMarkdown/settings.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-shots
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
       - name: Publish
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME dist/AllInMarkdown-Setup.exe dist/SHA256SUMS.txt --title "AllInMarkdown $env:GITHUB_REF_NAME" --notes "Windows installer (per user, no administrator). Verify it with SHA256SUMS.txt."
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir out && cp in/windows/* in/linux/* in/macos/* out/
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cat > notes.md <<'E'
+          | System | File |
+          | --- | --- |
+          | Windows 10/11 | `AllInMarkdown-Setup.exe` |
+          | Debian, Ubuntu, ChromeOS (Intel/AMD) | `allinmarkdown_*_amd64.deb` |
+          | Debian, Ubuntu, ChromeOS (ARM) | `allinmarkdown_*_arm64.deb` |
+          | Other Linux | `AllInMarkdown-*-linux-*.tar.gz` |
+          | macOS 11+ (Intel and Apple Silicon) | `AllInMarkdown-*-macos-universal.dmg` |
+
+          Verify downloads with `SHA256SUMS.txt`. The files are not signed with a paid certificate.
+          E
+          gh release create "$GITHUB_REF_NAME" out/* --title "AllInMarkdown $GITHUB_REF_NAME" --notes-file notes.md

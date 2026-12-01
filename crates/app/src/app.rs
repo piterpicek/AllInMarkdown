@@ -365,7 +365,7 @@ impl AssocState {
             return;
         }
         self.at = Some(Instant::now());
-        use aim_core::win;
+        use aim_core::platform as win;
         let exe = std::env::current_exe().unwrap_or_default();
         self.registered = win::registered_exe();
         self.exts = win::EXTS
@@ -379,7 +379,7 @@ impl AssocState {
     }
 }
 pub fn is_default_md() -> bool {
-    std::env::current_exe().map(|e| aim_core::win::is_default(".md", &e)).unwrap_or(false)
+    std::env::current_exe().map(|e| aim_core::platform::is_default(".md", &e)).unwrap_or(false)
 }
 
 pub struct ConvertDlg {
@@ -462,12 +462,14 @@ pub struct App {
     /// None: kunci instans gagal, sesi tidak ditulis
     inst: Option<crate::instance::Instance>,
     opens: Option<Receiver<Vec<PathBuf>>>,
+    /// berkas dari Finder (macOS)
+    finder: Option<Receiver<Vec<PathBuf>>>,
     #[cfg(any(debug_assertions, feature = "drive"))]
     drive: Option<crate::drive::Drive>,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, st: Store, args: Vec<PathBuf>, inst: Option<crate::instance::Instance>) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, st: Store, args: Vec<PathBuf>, inst: Option<crate::instance::Instance>, finder: Option<Receiver<Vec<PathBuf>>>) -> App {
         let asc = theme::install_fonts(&cc.egui_ctx, &st.font_read, &st.font_mono);
         let main_asc = Arc::new(std::sync::RwLock::new(asc));
         // ganti penyedia bawaan dengan yang menyejajarkan garis dasar
@@ -508,6 +510,7 @@ impl App {
             win: None,
             closing: false,
             opens: inst.as_ref().and_then(|i| i.listen(cc.egui_ctx.clone())),
+            finder,
             inst,
             #[cfg(any(debug_assertions, feature = "drive"))]
             drive: crate::drive::Drive::from_env(),
@@ -767,9 +770,9 @@ impl App {
             }
             let new = if u.starts_with("data:image") {
                 images::data_uri(&u).and_then(|b| a.add(&b, "png").ok())
-            } else if let Some(local) = u.strip_prefix("file:///").map(|p| PathBuf::from(assets::url_decode(p))).or_else(|| {
+            } else if let Some(local) = u.strip_prefix(if cfg!(windows) { "file:///" } else { "file://" }).map(|p| PathBuf::from(assets::url_decode(p))).or_else(|| {
                 let q = PathBuf::from(assets::url_decode(&u));
-                (q.is_absolute() && !u.starts_with('/')).then_some(q)
+                (q.is_absolute() && (!cfg!(windows) || !u.starts_with('/')) && q.is_file()).then_some(q)
             }) {
                 if !assets::is_image(&local) {
                     continue;
@@ -1398,7 +1401,7 @@ impl App {
     fn poll(&mut self, ctx: &egui::Context) {
         self.images.poll(ctx);
         self.poll_convert();
-        let got: Vec<PathBuf> = self.opens.as_ref().map(|r| r.try_iter().flatten().collect()).unwrap_or_default();
+        let got: Vec<PathBuf> = self.opens.iter().chain(&self.finder).flat_map(|r| r.try_iter().flatten().collect::<Vec<_>>()).collect();
         if !got.is_empty() {
             for p in &got {
                 self.open(p);
@@ -1689,13 +1692,7 @@ impl eframe::App for App {
 
 /// Tanggal dan waktu setempat.
 fn now(long: bool) -> String {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetLocalTime(t: *mut [u16; 8]);
-    }
-    let mut t = [0u16; 8];
-    unsafe { GetLocalTime(&mut t) };
-    let [y, mo, dow, d, h, mi, ..] = t;
+    let [y, mo, dow, d, h, mi] = aim_core::platform::local_time();
     if long {
         let days = [tr("Sunday"), tr("Monday"), tr("Tuesday"), tr("Wednesday"), tr("Thursday"), tr("Friday"), tr("Saturday")];
         let months = [tr("January"), tr("February"), tr("March"), tr("April"), tr("May"), tr("June"), tr("July"), tr("August"), tr("September"), tr("October"), tr("November"), tr("December")];

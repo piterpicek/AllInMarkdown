@@ -1,6 +1,6 @@
 [package]
 name = "allinmarkdown"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 authors = ["Pandu Studio"]
 
@@ -22,6 +22,13 @@ rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 trash = "5.4.0"
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "x11", "wayland"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
 
 [features]
 # penggerak uji otomatis (AIM_DRIVE)
